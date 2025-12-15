@@ -113,9 +113,9 @@ external executeSubmissionPlan: (
   option<'executionCallbacks>,
 ) => promise<submissionResult> = "executeSubmissionPlan"
 
-@module("../lib/submit.js")
-external getGitHubConfig: (JJTypes.jjFunctions, string) => promise<'githubConfig> =
-  "getGitHubConfig"
+@module("../lib/platformFactory.js")
+external createPlatformService: (JJTypes.jjFunctions, string) => promise<'platformResult> =
+  "createPlatformService"
 
 type submitOptions = {dryRun?: bool, remote?: string}
 
@@ -201,15 +201,15 @@ let runSubmit = async (
   // PHASE 2: Resolve bookmark selections (CLI handles user interaction)
   let resolvedBookmarks = await Utils.resolveBookmarkSelections(analysis)
 
-  Console.log(`🔑 Getting GitHub authentication...`)
-  let githubConfig = await getGitHubConfig(jjFunctions, remote)
+  Console.log(`🔑 Getting platform authentication...`)
+  let platformResult = await createPlatformService(jjFunctions, remote)
 
   Console.log(`📋 Creating submission plan...`)
   let narrowedSegments = createNarrowedSegments(resolvedBookmarks, analysis)
-  let plan = await createSubmissionPlan(jjFunctions, githubConfig, narrowedSegments, remote, None)
+  let plan = await createSubmissionPlan(jjFunctions, platformResult["service"], narrowedSegments, remote, None)
 
   // Display plan summary
-  Console.log(`📍 GitHub repository: ${plan.repoInfo.owner}/${plan.repoInfo.repo}`)
+  Console.log(`📍 Repository: ${plan.repoInfo.owner}/${plan.repoInfo.repo}`)
   resolvedBookmarks->Array.forEach(bookmark => {
     Console.log(formatBookmarkStatus(bookmark, plan.existingPRs))
   })
@@ -260,7 +260,7 @@ let runSubmit = async (
     let result = await executeSubmissionPlan(
       jjFunctions,
       plan,
-      githubConfig,
+      platformResult["service"],
       Some(executionCallbacks),
     )
 

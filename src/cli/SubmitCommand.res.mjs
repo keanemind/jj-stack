@@ -8,6 +8,7 @@ import * as Core__Option from "@rescript/core/src/Core__Option.res.mjs";
 import * as SubmitJs from "../lib/submit.js";
 import * as JjUtilsJs from "../lib/jjUtils.js";
 import * as Caml_js_exceptions from "rescript/lib/es6/caml_js_exceptions.js";
+import * as PlatformFactoryJs from "../lib/platformFactory.js";
 
 function buildChangeGraph(prim) {
   return JjUtilsJs.buildChangeGraph(prim);
@@ -29,8 +30,8 @@ function executeSubmissionPlan(prim0, prim1, prim2, prim3) {
   return SubmitJs.executeSubmissionPlan(prim0, prim1, prim2, prim3);
 }
 
-function getGitHubConfig(prim0, prim1) {
-  return SubmitJs.getGitHubConfig(prim0, prim1);
+function createPlatformService(prim0, prim1) {
+  return PlatformFactoryJs.createPlatformService(prim0, prim1);
 }
 
 function formatBookmarkStatus(bookmark, existingPRs) {
@@ -78,12 +79,12 @@ async function runSubmit(jjFunctions, bookmarkName, changeGraph, dryRun, remote)
   var analysis = SubmitJs.analyzeSubmissionGraph(changeGraph, bookmarkName);
   console.log("✅ Found stack with " + analysis.relevantSegments.length.toString() + " segment(s)");
   var resolvedBookmarks = await Utils.resolveBookmarkSelections(analysis);
-  console.log("🔑 Getting GitHub authentication...");
-  var githubConfig = await SubmitJs.getGitHubConfig(jjFunctions, remote);
+  console.log("🔑 Getting platform authentication...");
+  var platformResult = await PlatformFactoryJs.createPlatformService(jjFunctions, remote);
   console.log("📋 Creating submission plan...");
   var narrowedSegments = SubmitJs.createNarrowedSegments(resolvedBookmarks, analysis);
-  var plan = await createSubmissionPlan(jjFunctions, githubConfig, narrowedSegments, remote, undefined);
-  console.log("📍 GitHub repository: " + plan.repoInfo.owner + "/" + plan.repoInfo.repo);
+  var plan = await createSubmissionPlan(jjFunctions, platformResult.service, narrowedSegments, remote, undefined);
+  console.log("📍 Repository: " + plan.repoInfo.owner + "/" + plan.repoInfo.repo);
   resolvedBookmarks.forEach(function (bookmark) {
         console.log(formatBookmarkStatus(bookmark, plan.existingPRs));
       });
@@ -113,7 +114,7 @@ async function runSubmit(jjFunctions, bookmarkName, changeGraph, dryRun, remote)
     return ;
   }
   var executionCallbacks = createExecutionCallbacks();
-  var result = await executeSubmissionPlan(jjFunctions, plan, githubConfig, Caml_option.some(executionCallbacks));
+  var result = await executeSubmissionPlan(jjFunctions, plan, platformResult.service, Caml_option.some(executionCallbacks));
   if (result.success) {
     console.log("\n🎉 Successfully submitted stack up to " + bookmarkName + "!");
     if (result.pushedBookmarks.length > 0) {
@@ -188,7 +189,7 @@ export {
   createSubmissionPlan ,
   createNarrowedSegments ,
   executeSubmissionPlan ,
-  getGitHubConfig ,
+  createPlatformService ,
   formatBookmarkStatus ,
   createExecutionCallbacks ,
   runSubmit ,

@@ -11,8 +11,10 @@
 // AIDEV-NOTE: Central jjFunctions initialization for dependency injection pattern
 @module("../lib/jjUtils.js")
 external createJjFunctions: JJTypes.jjConfig => JJTypes.jjFunctions = "createJjFunctions"
-@module("../lib/jjUtils.js")
-external isGitHubRemote: string => bool = "isGitHubRemote"
+@module("../lib/platform.js")
+external isPlatformRemote: string => bool = "isPlatformRemote"
+@module("../lib/platform.js")
+external parseRepoInfo: string => Nullable.t<{"owner": string, "repo": string}> = "parseRepoInfo"
 
 @unboxed type argumentValue = String(string) | Boolean(bool)
 
@@ -30,10 +32,12 @@ USAGE:
 COMMANDS:
   submit <bookmark>     Submit a bookmark and all downstack bookmarks as PRs
     --dry-run           Show what would be done without making changes
-    --remote <name>     Use the specified Git remote (must be a GitHub remote)
+    --remote <name>     Use the specified Git remote (GitHub/GitLab)
 
-  auth test             Test GitHub authentication
-  auth help             Show authentication help
+  auth github test      Test GitHub authentication
+  auth github help      Show GitHub authentication help
+  auth gitlab test      Test GitLab authentication
+  auth gitlab help      Show GitLab authentication help
 
   help, --help, -h      Show this help message
 
@@ -46,7 +50,9 @@ EXAMPLES:
   jj-stack submit feature-branch  # Submit feature-branch and downstack as PRs
   jj-stack submit feature-branch --dry-run  # Preview what would be done
   jj-stack submit feature-branch --remote upstream  # Use a specific remote
-  jj-stack auth test              # Test GitHub authentication
+  jj-stack auth test              # Test GitHub authentication (legacy)
+  jj-stack auth github test       # Test GitHub authentication
+  jj-stack auth gitlab test       # Test GitLab authentication
 
 For more information, visit: https://github.com/keanemind/jj-stack
 `
@@ -61,9 +67,9 @@ let resolveRemoteName = async (
       let foundRemote = remotes->Array.find(r => r.name == remoteName)
       switch foundRemote {
       | Some(remote) => {
-          if !isGitHubRemote(remote.url) {
+          if !isPlatformRemote(remote.url) {
             Console.error(
-              `❌ Remote '${remoteName}' is not a GitHub remote. Only GitHub remotes are supported.`,
+              `❌ Remote '${remoteName}' is not a supported remote (GitHub/GitLab).`,
             )
             exit(1)
             Js.Exn.raiseError("") // unreachable
@@ -78,17 +84,17 @@ let resolveRemoteName = async (
       }
     }
   | None => {
-      let githubRemotes = remotes->Array.filter(r => isGitHubRemote(r.url))
-      switch githubRemotes->Array.length {
+      let platformRemotes = remotes->Array.filter(r => isPlatformRemote(r.url))
+      switch platformRemotes->Array.length {
       | 0 => {
-          Console.error("❌ No GitHub remotes found. At least one GitHub remote is required.")
+          Console.error("❌ No supported remotes found (GitHub/GitLab).")
           exit(1)
           Js.Exn.raiseError("")
         }
-      | 1 => Belt.Array.getExn(githubRemotes, 0).name
+      | 1 => Belt.Array.getExn(platformRemotes, 0).name
       | _ => {
-          // AIDEV-NOTE: Multiple GitHub remotes - use interactive selection
-          Console.log(`🔀 Multiple GitHub remotes found, opening interactive selector...`)
+          // AIDEV-NOTE: Multiple platform remotes - use interactive selection
+          Console.log(`🔀 Multiple supported remotes found, opening interactive selector...`)
           Console.log() // add space before the component
 
           await Promise.make((resolve, _reject) => {
@@ -96,7 +102,7 @@ let resolveRemoteName = async (
 
             let component =
               <RemoteSelectionComponent
-                remotes={githubRemotes}
+                remotes={platformRemotes}
                 onComplete={selectedRemoteName => {
                   // Clean up the component first
                   switch inkInstanceRef.contents {
@@ -177,13 +183,16 @@ let main = async () => {
       }
     | Some(cmd) =>
       switch cmd {
-      | "auth" =>
-        if isHelp {
-          AuthCommand.authHelpCommand()
-        } else {
-          switch subArg {
-          | Some("test") => await AuthCommand.authTestCommand()
-          | _ => AuthCommand.authHelpCommand()
+      | "auth" => {
+          let thirdArg = Belt.Array.get(positionals, 2)
+          switch (subArg, thirdArg) {
+          | (Some("github"), Some("test")) => await AuthCommand.githubTestCommand()
+          | (Some("github"), _) => AuthCommand.githubHelpCommand()
+          | (Some("gitlab"), Some("test")) => await AuthCommand.gitlabTestCommand()
+          | (Some("gitlab"), _) => AuthCommand.gitlabHelpCommand()
+          | (Some("test"), _) => await AuthCommand.githubTestCommand() // legacy: auth test
+          | (Some("help"), _) => AuthCommand.generalHelpCommand() // legacy: auth help
+          | _ => AuthCommand.generalHelpCommand()
           }
         }
       | "submit" =>

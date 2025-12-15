@@ -2,9 +2,22 @@
 
 import * as Js_exn from "rescript/lib/es6/js_exn.js";
 import * as AuthJs from "../lib/auth.js";
+import * as GitlabAuthJs from "../lib/gitlab/gitlabAuth.js";
 
 function getGitHubAuthRaw(prim) {
   return AuthJs.getGitHubAuth();
+}
+
+function getGitHubAuthDetails(prim) {
+  return AuthJs.getAuthDetails(prim);
+}
+
+function getGitLabAuthRaw(prim) {
+  return GitlabAuthJs.getGitLabAuth();
+}
+
+function getGitLabAuthDetails(prim) {
+  return GitlabAuthJs.getGitLabAuthDetails(prim);
 }
 
 async function getGitHubAuth() {
@@ -44,11 +57,46 @@ async function getGitHubAuth() {
   }
 }
 
-function getAuthDetails(prim) {
-  return AuthJs.getAuthDetails(prim);
+async function getGitLabAuth() {
+  var result = await GitlabAuthJs.getGitLabAuth();
+  var match = result.kind;
+  switch (match) {
+    case "failure" :
+        return {
+                TAG: "Failure",
+                reason: result.reason
+              };
+    case "success" :
+        var match$1 = result.config.source;
+        var tmp;
+        switch (match$1) {
+          case "env-var" :
+              tmp = "env-var";
+              break;
+          case "glab-cli" :
+              tmp = "glab-cli";
+              break;
+          default:
+            tmp = Js_exn.raiseError("Unexpected config source");
+        }
+        return {
+                TAG: "Success",
+                config: {
+                  token: result.config.token,
+                  source: tmp
+                }
+              };
+    default:
+      return {
+              TAG: "Failure",
+              reason: "unknown"
+            };
+  }
 }
 
-var authInstructions = "🔐 GitHub Authentication Required\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\nTo create and manage pull requests, jj-stack needs access to GitHub.\n\nPlease set up authentication using one of these methods:\n1. Install GitHub CLI and run: gh auth login\n2. Set environment variable: export GITHUB_TOKEN=your_token\n   (Create a token at: https://github.com/settings/tokens/new)\n\nRequired token permissions:\n• repo (Full control of private repositories)\n• pull_requests (Create and update pull requests)";
+var githubAuthInstructions = "🔐 GitHub Authentication Required\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\nTo create and manage pull requests, jj-stack needs access to GitHub.\n\nPlease set up authentication using one of these methods:\n1. Install GitHub CLI and run: gh auth login\n2. Set environment variable: export GITHUB_TOKEN=your_token\n   (Create a token at: https://github.com/settings/tokens/new)\n\nRequired token permissions:\n• repo (Full control of private repositories)\n• pull_requests (Create and update pull requests)";
+
+var gitlabAuthInstructions = "🔐 GitLab Authentication Required\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\nTo create and manage merge requests, jj-stack needs access to GitLab.\n\nPlease set up authentication using one of these methods:\n1. Install GitLab CLI and run: glab auth login\n2. Set environment variable: export GITLAB_TOKEN=your_token\n   or: export GL_TOKEN=your_token\n   (Create a token at: https://gitlab.com/-/user_settings/personal_access_tokens)\n\nRequired token scopes:\n• api (Full API access)";
 
 async function getGitHubAuthCli() {
   var result = await getGitHubAuth();
@@ -62,19 +110,27 @@ async function getGitHubAuthCli() {
   if (result.reason === "invalid-token") {
     console.warn("⚠️  GitHub token from environment variable is invalid");
   }
-  console.error("\n" + authInstructions);
+  console.error("\n" + githubAuthInstructions);
   return Js_exn.raiseError("GitHub authentication required. Please set up authentication and try again.");
 }
 
-function sourceToString(source) {
-  if (source === "gh-cli") {
-    return "GitHub CLI";
-  } else {
-    return "Environment Variable";
+async function getGitLabAuthCli() {
+  var result = await getGitLabAuth();
+  if (result.TAG === "Success") {
+    var config = result.config;
+    var match = config.source;
+    var sourceMessage = match === "env-var" ? "✅ Using GitLab token from environment variable" : "✅ Using GitLab CLI authentication";
+    console.log(sourceMessage);
+    return config;
   }
+  if (result.reason === "invalid-token") {
+    console.warn("⚠️  GitLab token from environment variable is invalid");
+  }
+  console.error("\n" + gitlabAuthInstructions);
+  return Js_exn.raiseError("GitLab authentication required. Please set up authentication and try again.");
 }
 
-async function authTestCommand() {
+async function githubTestCommand() {
   console.log("🔐 Testing GitHub Authentication...\n");
   var authConfig = await getGitHubAuthCli();
   var authDetails = await AuthJs.getAuthDetails(authConfig);
@@ -93,17 +149,52 @@ async function authTestCommand() {
   }
 }
 
-function authHelpCommand() {
-  console.log("🔐 GitHub Authentication Help\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\njj-stack supports the following authentication methods (in priority order):\n\n1. 🛠️  GitHub CLI (recommended)\n   Install: https://cli.github.com/\n   Setup: gh auth login\n\n2. 🌍 Environment Variables\n   export GITHUB_TOKEN=your_token_here\n   export GH_TOKEN=your_token_here  # Alternative name\n   \n   Create a Personal Access Token at: https://github.com/settings/tokens/new\n   Required scopes: repo, pull_requests\n\nCommands:\n  jj-stack auth test - Test current authentication\n  jj-stack auth help - Show this help\n\nNote: jj-stack no longer stores tokens locally for security reasons.\nUse GitHub CLI or environment variables for authentication.\n");
+async function gitlabTestCommand() {
+  console.log("🔐 Testing GitLab Authentication...\n");
+  var authConfig = await getGitLabAuthCli();
+  var authDetails = await GitlabAuthJs.getGitLabAuthDetails(authConfig);
+  var name = authDetails.name;
+  var nameStr = (name == null) ? "(not set)" : name;
+  var email = authDetails.email;
+  var emailStr = (email == null) ? "(not set)" : email;
+  console.log("✅ GitLab authentication is configured correctly\n");
+  console.log("👤 Authenticated as: " + authDetails.username);
+  console.log("   Name: " + nameStr);
+  console.log("   Email: " + emailStr);
 }
+
+function githubHelpCommand() {
+  console.log("🔐 GitHub Authentication Help\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\njj-stack supports the following authentication methods (in priority order):\n\n1. 🛠️  GitHub CLI (recommended)\n   Install: https://cli.github.com/\n   Setup: gh auth login\n\n2. 🌍 Environment Variables\n   export GITHUB_TOKEN=your_token_here\n   export GH_TOKEN=your_token_here  # Alternative name\n\n   Create a Personal Access Token at: https://github.com/settings/tokens/new\n   Required scopes: repo, pull_requests\n\nCommands:\n  jj-stack auth github test - Test GitHub authentication\n  jj-stack auth github help - Show this help\n");
+}
+
+function gitlabHelpCommand() {
+  console.log("🔐 GitLab Authentication Help\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\njj-stack supports the following authentication methods (in priority order):\n\n1. 🛠️  GitLab CLI (recommended)\n   Install: https://gitlab.com/gitlab-org/cli\n   Setup: glab auth login\n\n2. 🌍 Environment Variables\n   export GITLAB_TOKEN=your_token_here\n   export GL_TOKEN=your_token_here  # Alternative name\n\n   Create a Personal Access Token at: https://gitlab.com/-/user_settings/personal_access_tokens\n   Required scope: api\n\n3. 🏢 Self-hosted GitLab\n   Set GITLAB_HOST environment variable to your GitLab hostname.\n   Example: export GITLAB_HOST=gitlab.mycompany.com\n\nCommands:\n  jj-stack auth gitlab test - Test GitLab authentication\n  jj-stack auth gitlab help - Show this help\n");
+}
+
+function generalHelpCommand() {
+  console.log("🔐 Authentication Help\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\njj-stack supports GitHub and GitLab for pull/merge requests.\n\nCommands:\n  jj-stack auth github test  - Test GitHub authentication\n  jj-stack auth github help  - Show GitHub authentication help\n  jj-stack auth gitlab test  - Test GitLab authentication\n  jj-stack auth gitlab help  - Show GitLab authentication help\n");
+}
+
+var authTestCommand = githubTestCommand;
+
+var authHelpCommand = generalHelpCommand;
 
 export {
   getGitHubAuthRaw ,
+  getGitHubAuthDetails ,
+  getGitLabAuthRaw ,
+  getGitLabAuthDetails ,
   getGitHubAuth ,
-  getAuthDetails ,
-  authInstructions ,
+  getGitLabAuth ,
+  githubAuthInstructions ,
+  gitlabAuthInstructions ,
   getGitHubAuthCli ,
-  sourceToString ,
+  getGitLabAuthCli ,
+  githubTestCommand ,
+  gitlabTestCommand ,
+  githubHelpCommand ,
+  gitlabHelpCommand ,
+  generalHelpCommand ,
   authTestCommand ,
   authHelpCommand ,
 }

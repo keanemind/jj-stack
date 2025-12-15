@@ -2,46 +2,12 @@
 
 import * as $$Ink from "ink";
 import * as React from "react";
-import * as Js_string from "rescript/lib/es6/js_string.js";
-import * as Caml_option from "rescript/lib/es6/caml_option.js";
 import * as Core__Option from "@rescript/core/src/Core__Option.res.mjs";
 import * as JsxRuntime from "react/jsx-runtime";
+import * as PlatformJs from "../lib/platform.js";
 
-function extractRepoInfo(url) {
-  var httpsPattern = /https:\/\/(?:[^\/]+\.)?github\.com\/([^\/]+)\/([^\/]+?)(?:\.git)?$/;
-  var sshPattern = /git@(?:[^:]+\.)?github\.com:([^\/]+)\/([^\/]+?)(?:\.git)?$/;
-  var tryMatch = function (pattern, url) {
-    var matches = Js_string.match_(pattern, url);
-    if (matches === undefined) {
-      return ;
-    }
-    var match = matches[1];
-    var match$1 = matches[2];
-    if (match === undefined) {
-      return ;
-    }
-    var owner = Caml_option.valFromOption(match);
-    if (owner === undefined) {
-      return ;
-    }
-    if (match$1 === undefined) {
-      return ;
-    }
-    var repo = Caml_option.valFromOption(match$1);
-    if (repo !== undefined) {
-      return [
-              owner,
-              repo
-            ];
-    }
-    
-  };
-  var result = tryMatch(httpsPattern, url);
-  if (result !== undefined) {
-    return result;
-  } else {
-    return tryMatch(sshPattern, url);
-  }
+function parseRepoInfo(prim) {
+  return PlatformJs.parseRepoInfo(prim);
 }
 
 function RemoteSelectionComponent(props) {
@@ -84,7 +50,7 @@ function RemoteSelectionComponent(props) {
   return JsxRuntime.jsxs(React.Fragment, {
               children: [
                 JsxRuntime.jsx($$Ink.Text, {
-                      children: "Multiple GitHub remotes found. Please select one:\n\n"
+                      children: "Multiple supported remotes found. Please select one:\n\n"
                     }),
                 remotes.map(function (remote, remoteIndex) {
                       var isFocused = remoteIndex === selectionState.focusedRemoteIndex;
@@ -94,12 +60,12 @@ function RemoteSelectionComponent(props) {
                             }) : JsxRuntime.jsx($$Ink.Text, {
                               children: "  "
                             });
-                      var match = extractRepoInfo(remote.url);
-                      var repoInfoDisplay = match !== undefined ? JsxRuntime.jsx($$Ink.Text, {
-                              children: " (" + match[0] + "/" + match[1] + ")",
-                              color: "cyan"
-                            }) : JsxRuntime.jsx($$Ink.Text, {
+                      var info = PlatformJs.parseRepoInfo(remote.url);
+                      var repoInfoDisplay = (info == null) ? JsxRuntime.jsx($$Ink.Text, {
                               children: ""
+                            }) : JsxRuntime.jsx($$Ink.Text, {
+                              children: " (" + info.owner + "/" + info.repo + ")",
+                              color: "cyan"
                             });
                       var remoteName = isFocused ? JsxRuntime.jsx($$Ink.Text, {
                               children: remote.name,
@@ -142,8 +108,8 @@ var $$Text;
 var make = RemoteSelectionComponent;
 
 export {
+  parseRepoInfo ,
   $$Text ,
-  extractRepoInfo ,
   make ,
 }
 /* ink Not a pure module */

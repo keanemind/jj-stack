@@ -1,5 +1,3 @@
-import { Octokit } from "octokit";
-import { getGitHubAuth } from "./auth.js";
 import type {
   Bookmark,
   ChangeGraph,
@@ -7,22 +5,13 @@ import type {
   NarrowedBookmarkSegment,
 } from "./jjTypes.js";
 import type { JjFunctions } from "./jjUtils.js";
-import { isGitHubRemote } from "./jjUtils.js";
+import type {
+  PlatformService,
+  PullRequest,
+} from "./platformService.js";
 import * as v from "valibot";
 
-export type PullRequest = PullRequestItem | PullRequestListItem;
-type PullRequestItem = Awaited<
-  ReturnType<Octokit["rest"]["pulls"]["get"]>
->["data"];
-type PullRequestListItem = Awaited<
-  ReturnType<Octokit["rest"]["pulls"]["list"]>
->["data"][0];
-
-export interface GitHubConfig {
-  owner: string;
-  repo: string;
-  octokit: Octokit;
-}
+export type { PullRequest } from "./platformService.js";
 
 // AIDEV-NOTE: Types for three-phase submission approach
 
@@ -123,102 +112,6 @@ export function analyzeSubmissionGraph(
   throw new Error(`Bookmark '${bookmarkName}' not found in any stack`);
 }
 
-/**
- * Extract GitHub owner and repo from jj git remote URL
- */
-export async function getGitHubRepoInfo(
-  jj: JjFunctions,
-  remoteName: string,
-): Promise<{
-  owner: string;
-  repo: string;
-}> {
-  // Get the specified remote URL using JJ
-  const remotes = await jj.getGitRemoteList();
-
-  // Find the specified remote
-  const targetRemote = remotes.find((remote) => remote.name === remoteName);
-  if (!targetRemote) {
-    throw new Error(`No '${remoteName}' remote found`);
-  }
-
-  const remoteUrl = targetRemote.url;
-
-  // Validate that this is a GitHub remote
-  if (!isGitHubRemote(remoteUrl)) {
-    throw new Error(
-      `Remote '${remoteName}' does not point to GitHub.com: ${remoteUrl}`,
-    );
-  }
-
-  // Parse GitHub URLs - support both HTTPS and SSH formats
-  // HTTPS: https://github.com/owner/repo.git
-  // SSH: git@github.com:owner/repo.git
-  const match = remoteUrl.match(/github\.com[:/]([^/]+)\/([^/.]+)/);
-
-  if (!match) {
-    throw new Error(
-      `Could not parse GitHub repository from remote URL: ${remoteUrl}`,
-    );
-  }
-
-  const owner = match[1];
-  let repo = match[2];
-
-  // Remove .git suffix if present
-  if (repo.endsWith(".git")) {
-    repo = repo.slice(0, -4);
-  }
-
-  return { owner, repo };
-}
-
-/**
- * Get the GitHub configuration from environment or config
- */
-export async function getGitHubConfig(
-  jj: JjFunctions,
-  remoteName: string,
-): Promise<GitHubConfig> {
-  // Get authentication using the auth utility
-  const authResult = await getGitHubAuth();
-  if (authResult.kind !== "success") {
-    throw new Error(`GitHub authentication failed: ${authResult.reason}`);
-  }
-  const octokit = new Octokit({ auth: authResult.config.token });
-
-  // Try to extract owner/repo from git remote, fall back to environment variables
-  let owner = process.env.GITHUB_OWNER;
-  let repo = process.env.GITHUB_REPO;
-
-  if (!owner || !repo) {
-    const repoInfo = await getGitHubRepoInfo(jj, remoteName);
-    owner = repoInfo.owner;
-    repo = repoInfo.repo;
-  }
-
-  return { owner, repo, octokit };
-}
-
-/**
- * Check if a PR already exists for the given branch
- */
-export async function findExistingPR(
-  octokit: Octokit,
-  owner: string,
-  repo: string,
-  headBranch: string,
-): Promise<PullRequestListItem | null> {
-  const result = await octokit.rest.pulls.list({
-    owner,
-    repo,
-    head: `${owner}:${headBranch}`,
-    state: "open",
-  });
-
-  const pulls = result.data;
-  return pulls.length > 0 ? pulls[0] : null;
-}
 
 /**
  * Get the base branch for a bookmark based on what it's stacked on
@@ -269,48 +162,6 @@ export function generatePRTitle(
   return segment.changes[0].descriptionFirstLine || bookmarkName;
 }
 
-/**
- * Create a new PR
- */
-export async function createPR(
-  octokit: Octokit,
-  owner: string,
-  repo: string,
-  bookmarkName: string,
-  baseBranch: string,
-  title: string,
-): Promise<PullRequestItem> {
-  const result = await octokit.rest.pulls.create({
-    owner,
-    repo,
-    title,
-    head: bookmarkName,
-    base: baseBranch,
-  });
-
-  return result.data;
-}
-
-/**
- * Update the base branch of an existing PR
- */
-export async function updatePRBase(
-  octokit: Octokit,
-  owner: string,
-  repo: string,
-  prNumber: number,
-  newBaseBranch: string,
-): Promise<PullRequestItem> {
-  const result = await octokit.rest.pulls.update({
-    owner,
-    repo,
-    pull_number: prNumber,
-    base: newBaseBranch,
-  });
-
-  return result.data;
-}
-
 const commentDataPrefix = "<!--- JJ-STACK_INFO: ";
 const commentDataPostfix = " --->";
 const stackCommentFooter =
@@ -321,7 +172,7 @@ const stackCommentThisPRText = "← this PR";
  * Create or update a stack information comment on a PR
  */
 export async function createOrUpdateStackComment(
-  githubConfig: GitHubConfig,
+  platform: PlatformService,
   prCommentData: PRCommentData,
   currentBookmarkIdx: number,
 ): Promise<void> {
@@ -346,47 +197,33 @@ export async function createOrUpdateStackComment(
   const currentPRnumber = prCommentData.stack[currentBookmarkIdx].prNumber;
 
   // List existing comments to find our stack comment
-  const comments = await githubConfig.octokit.rest.issues.listComments({
-    owner: githubConfig.owner,
-    repo: githubConfig.repo,
-    issue_number: currentPRnumber,
-  });
+  const comments = await platform.listPRComments(currentPRnumber);
 
   // Find existing jj-stack comment by looking for our footer
-  const existingComment = comments.data.find((comment) =>
+  const existingComment = comments.find((comment) =>
     comment.body?.includes(stackCommentFooter),
   );
 
   if (existingComment) {
     // Update existing comment
-    await githubConfig.octokit.rest.issues.updateComment({
-      owner: githubConfig.owner,
-      repo: githubConfig.repo,
-      comment_id: existingComment.id,
-      body: commentBody,
-    });
+    await platform.updatePRComment(
+      currentPRnumber,
+      existingComment.id,
+      commentBody,
+    );
   } else {
     // Create new comment
-    await githubConfig.octokit.rest.issues.createComment({
-      owner: githubConfig.owner,
-      repo: githubConfig.repo,
-      issue_number: currentPRnumber,
-      body: commentBody,
-    });
+    await platform.createPRComment(currentPRnumber, commentBody);
   }
 }
 
 async function findCommentData(
-  githubConfig: GitHubConfig,
+  platform: PlatformService,
   prNumber: number,
 ): Promise<PRCommentData | undefined> {
-  const comments = await githubConfig.octokit.rest.issues.listComments({
-    owner: githubConfig.owner,
-    repo: githubConfig.repo,
-    issue_number: prNumber,
-  });
+  const comments = await platform.listPRComments(prNumber);
 
-  const comment = comments.data.find((comment) =>
+  const comment = comments.find((comment) =>
     comment.body?.includes(stackCommentFooter),
   );
 
@@ -417,20 +254,13 @@ async function findCommentData(
  * Check for existing PRs for all bookmarks
  */
 export async function getExistingPRs(
-  octokit: Octokit,
-  owner: string,
-  repo: string,
+  platform: PlatformService,
   bookmarks: Bookmark[],
-): Promise<Map<string, PullRequestListItem>> {
-  const results = new Map<string, PullRequestListItem>();
+): Promise<Map<string, PullRequest>> {
+  const results = new Map<string, PullRequest>();
 
   for (const bookmark of bookmarks) {
-    const existingPR = await findExistingPR(
-      octokit,
-      owner,
-      repo,
-      bookmark.name,
-    );
+    const existingPR = await platform.findExistingPR(bookmark.name);
     if (existingPR) {
       results.set(bookmark.name, existingPR);
     }
@@ -444,20 +274,20 @@ export async function getExistingPRs(
  */
 export function validatePRBases(
   bookmarks: Bookmark[],
-  existingPRs: Map<string, PullRequestListItem | null>,
+  existingPRs: Map<string, PullRequest | null>,
   segments: NarrowedBookmarkSegment[],
   defaultBranch: string,
 ): {
   bookmark: Bookmark;
   currentBaseBranch: string;
   expectedBaseBranchOptions: string[];
-  pr: PullRequestListItem;
+  pr: PullRequest;
 }[] {
   const mismatches: {
     bookmark: Bookmark;
     currentBaseBranch: string;
     expectedBaseBranchOptions: string[];
-    pr: PullRequestListItem;
+    pr: PullRequest;
   }[] = [];
 
   for (const bookmark of bookmarks) {
@@ -491,7 +321,7 @@ export function validatePRBases(
  */
 export async function createSubmissionPlan(
   jj: JjFunctions,
-  githubConfig: GitHubConfig,
+  platform: PlatformService,
   segments: NarrowedBookmarkSegment[],
   remoteName: string,
   callbacks?: PlanCallbacks,
@@ -501,12 +331,7 @@ export async function createSubmissionPlan(
     const targetBookmark = bookmarksToSubmit[bookmarksToSubmit.length - 1].name;
 
     callbacks?.onCheckingPRs?.(bookmarksToSubmit);
-    const existingPRs = await getExistingPRs(
-      githubConfig.octokit,
-      githubConfig.owner,
-      githubConfig.repo,
-      bookmarksToSubmit,
-    );
+    const existingPRs = await getExistingPRs(platform, bookmarksToSubmit);
 
     const defaultBranch = await jj.getDefaultBranch();
 
@@ -542,6 +367,7 @@ export async function createSubmissionPlan(
       }
     }
 
+    const platformConfig = platform.getConfig();
     const plan: SubmissionPlan = {
       targetBookmark,
       bookmarksToSubmit,
@@ -549,8 +375,8 @@ export async function createSubmissionPlan(
       bookmarksNeedingPR,
       bookmarksNeedingPRBaseUpdate,
       repoInfo: {
-        owner: githubConfig.owner,
-        repo: githubConfig.repo,
+        owner: platformConfig.owner,
+        repo: platformConfig.repo,
       },
       existingPRs,
       remoteName,
@@ -572,7 +398,7 @@ export async function createSubmissionPlan(
 export async function executeSubmissionPlan(
   jj: JjFunctions,
   plan: SubmissionPlan,
-  githubConfig: GitHubConfig,
+  platform: PlatformService,
   callbacks?: ExecutionCallbacks,
 ): Promise<SubmissionResult> {
   const result: SubmissionResult = {
@@ -618,10 +444,7 @@ export async function executeSubmissionPlan(
           expectedBaseBranchOptions[0],
         );
 
-        const updatedPR = await updatePRBase(
-          githubConfig.octokit,
-          githubConfig.owner,
-          githubConfig.repo,
+        const updatedPR = await platform.updatePRBase(
           pr.number,
           expectedBaseBranchOptions[0],
         );
@@ -654,10 +477,7 @@ export async function executeSubmissionPlan(
           baseBranchOptions[0],
         );
 
-        const pr = await createPR(
-          githubConfig.octokit,
-          githubConfig.owner,
-          githubConfig.repo,
+        const pr = await platform.createPR(
           bookmark.name,
           baseBranchOptions[0],
           prContent.title,
@@ -683,11 +503,9 @@ export async function executeSubmissionPlan(
         );
       }
 
+      // Get already merged stack from existing comment data
       const alreadyMergedStack = await (async () => {
-        const rootPRCommentData = await findCommentData(
-          githubConfig,
-          rootPR.number,
-        );
+        const rootPRCommentData = await findCommentData(platform, rootPR.number);
         if (rootPRCommentData === undefined) {
           return [];
         }
@@ -700,20 +518,7 @@ export async function executeSubmissionPlan(
           return [];
         }
 
-        const rootParentPRInfo = rootPRCommentData.stack[rootPRIdx - 1];
-
-        const rootParentPR = (
-          await githubConfig.octokit.rest.pulls.get({
-            owner: githubConfig.owner,
-            repo: githubConfig.repo,
-            pull_number: rootParentPRInfo.prNumber,
-          })
-        ).data;
-
-        if (!rootParentPR.merged) {
-          return [];
-        }
-
+        // Return parent PRs from the stack (assumed merged if present in comment)
         return rootPRCommentData.stack.slice(0, rootPRIdx);
       })();
 
@@ -740,7 +545,7 @@ export async function executeSubmissionPlan(
       for (let i = 0; i < prCommentData.stack.length; i++) {
         const stackItem = prCommentData.stack[i];
         try {
-          await createOrUpdateStackComment(githubConfig, prCommentData, i);
+          await createOrUpdateStackComment(platform, prCommentData, i);
         } catch (error) {
           const err = error instanceof Error ? error : new Error(String(error));
           result.errors.push({

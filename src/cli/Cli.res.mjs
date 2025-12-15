@@ -11,6 +11,7 @@ import * as SubmitCommand from "./SubmitCommand.res.mjs";
 import * as AnalyzeCommand from "./AnalyzeCommand.res.mjs";
 import * as JjUtilsJs from "../lib/jjUtils.js";
 import * as JsxRuntime from "react/jsx-runtime";
+import * as PlatformJs from "../lib/platform.js";
 import * as Caml_js_exceptions from "rescript/lib/es6/caml_js_exceptions.js";
 import * as RemoteSelectionComponent from "./RemoteSelectionComponent.res.mjs";
 
@@ -18,11 +19,15 @@ function createJjFunctions(prim) {
   return JjUtilsJs.createJjFunctions(prim);
 }
 
-function isGitHubRemote(prim) {
-  return JjUtilsJs.isGitHubRemote(prim);
+function isPlatformRemote(prim) {
+  return PlatformJs.isPlatformRemote(prim);
 }
 
-var help = "🔧 jj-stack - Jujutsu Git workflow automation\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\nUSAGE:\n  jj-stack [COMMAND] [OPTIONS]\n\nCOMMANDS:\n  submit <bookmark>     Submit a bookmark and all downstack bookmarks as PRs\n    --dry-run           Show what would be done without making changes\n    --remote <name>     Use the specified Git remote (must be a GitHub remote)\n\n  auth test             Test GitHub authentication\n  auth help             Show authentication help\n\n  help, --help, -h      Show this help message\n\nDEFAULT BEHAVIOR:\n  Running jj-stack without arguments analyzes and displays the current\n  graph of stacked bookmarks.\n\nEXAMPLES:\n  jj-stack                        # Show change graph\n  jj-stack submit feature-branch  # Submit feature-branch and downstack as PRs\n  jj-stack submit feature-branch --dry-run  # Preview what would be done\n  jj-stack submit feature-branch --remote upstream  # Use a specific remote\n  jj-stack auth test              # Test GitHub authentication\n\nFor more information, visit: https://github.com/keanemind/jj-stack\n";
+function parseRepoInfo(prim) {
+  return PlatformJs.parseRepoInfo(prim);
+}
+
+var help = "🔧 jj-stack - Jujutsu Git workflow automation\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\nUSAGE:\n  jj-stack [COMMAND] [OPTIONS]\n\nCOMMANDS:\n  submit <bookmark>     Submit a bookmark and all downstack bookmarks as PRs\n    --dry-run           Show what would be done without making changes\n    --remote <name>     Use the specified Git remote (GitHub/GitLab)\n\n  auth github test      Test GitHub authentication\n  auth github help      Show GitHub authentication help\n  auth gitlab test      Test GitLab authentication\n  auth gitlab help      Show GitLab authentication help\n\n  help, --help, -h      Show this help message\n\nDEFAULT BEHAVIOR:\n  Running jj-stack without arguments analyzes and displays the current\n  graph of stacked bookmarks.\n\nEXAMPLES:\n  jj-stack                        # Show change graph\n  jj-stack submit feature-branch  # Submit feature-branch and downstack as PRs\n  jj-stack submit feature-branch --dry-run  # Preview what would be done\n  jj-stack submit feature-branch --remote upstream  # Use a specific remote\n  jj-stack auth test              # Test GitHub authentication (legacy)\n  jj-stack auth github test       # Test GitHub authentication\n  jj-stack auth gitlab test       # Test GitLab authentication\n\nFor more information, visit: https://github.com/keanemind/jj-stack\n";
 
 async function resolveRemoteName(remotes, userSpecified) {
   if (userSpecified !== undefined) {
@@ -30,8 +35,8 @@ async function resolveRemoteName(remotes, userSpecified) {
           return r.name === userSpecified;
         });
     if (foundRemote !== undefined) {
-      if (!JjUtilsJs.isGitHubRemote(foundRemote.url)) {
-        console.error("❌ Remote '" + userSpecified + "' is not a GitHub remote. Only GitHub remotes are supported.");
+      if (!PlatformJs.isPlatformRemote(foundRemote.url)) {
+        console.error("❌ Remote '" + userSpecified + "' is not a supported remote (GitHub/GitLab).");
         process.exit(1);
         Js_exn.raiseError("");
       }
@@ -42,20 +47,20 @@ async function resolveRemoteName(remotes, userSpecified) {
       return Js_exn.raiseError("");
     }
   }
-  var githubRemotes = remotes.filter(function (r) {
-        return JjUtilsJs.isGitHubRemote(r.url);
+  var platformRemotes = remotes.filter(function (r) {
+        return PlatformJs.isPlatformRemote(r.url);
       });
-  var match = githubRemotes.length;
+  var match = platformRemotes.length;
   if (match !== 0) {
     if (match !== 1) {
-      console.log("🔀 Multiple GitHub remotes found, opening interactive selector...");
+      console.log("🔀 Multiple supported remotes found, opening interactive selector...");
       console.log();
       return await new Promise((function (resolve, _reject) {
                     var inkInstanceRef = {
                       contents: undefined
                     };
                     var component = JsxRuntime.jsx(RemoteSelectionComponent.make, {
-                          remotes: githubRemotes,
+                          remotes: platformRemotes,
                           onComplete: (function (selectedRemoteName) {
                               var instance = inkInstanceRef.contents;
                               if (instance !== undefined) {
@@ -68,10 +73,10 @@ async function resolveRemoteName(remotes, userSpecified) {
                     inkInstanceRef.contents = inkInstance;
                   }));
     } else {
-      return Belt_Array.getExn(githubRemotes, 0).name;
+      return Belt_Array.getExn(platformRemotes, 0).name;
     }
   } else {
-    console.error("❌ No GitHub remotes found. At least one GitHub remote is required.");
+    console.error("❌ No supported remotes found (GitHub/GitLab).");
     process.exit(1);
     return Js_exn.raiseError("");
   }
@@ -128,10 +133,27 @@ async function main() {
     }
     switch (command) {
       case "auth" :
-          if (isHelp || subArg !== "test") {
-            return AuthCommand.authHelpCommand();
-          } else {
-            return await AuthCommand.authTestCommand();
+          var thirdArg = Belt_Array.get(positionals, 2);
+          if (subArg === undefined) {
+            return AuthCommand.generalHelpCommand();
+          }
+          switch (subArg) {
+            case "github" :
+                if (thirdArg === "test") {
+                  return await AuthCommand.githubTestCommand();
+                } else {
+                  return AuthCommand.githubHelpCommand();
+                }
+            case "gitlab" :
+                if (thirdArg === "test") {
+                  return await AuthCommand.gitlabTestCommand();
+                } else {
+                  return AuthCommand.gitlabHelpCommand();
+                }
+            case "test" :
+                return await AuthCommand.githubTestCommand();
+            default:
+              return AuthCommand.generalHelpCommand();
           }
       case "help" :
           console.log(help);
@@ -177,7 +199,8 @@ async function main() {
 
 export {
   createJjFunctions ,
-  isGitHubRemote ,
+  isPlatformRemote ,
+  parseRepoInfo ,
   help ,
   resolveRemoteName ,
   main ,
