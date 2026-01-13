@@ -84,7 +84,7 @@ function RemoteSelectionComponent(props) {
   return JsxRuntime.jsxs(React.Fragment, {
               children: [
                 JsxRuntime.jsx($$Ink.Text, {
-                      children: "Multiple GitHub remotes found. Please select one:\n\n"
+                      children: "Multiple GitHub remotes found. Select a remote to push bookmarks and create PRs:\n\n"
                     }),
                 remotes.map(function (remote, remoteIndex) {
                       var isFocused = remoteIndex === selectionState.focusedRemoteIndex;

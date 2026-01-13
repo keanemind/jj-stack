@@ -2,9 +2,11 @@ import {
   generatePRTitle,
   generatePRBody,
   validatePRContent,
+  checkForkRelationship,
 } from "./submit.js";
 import type { NarrowedBookmarkSegment } from "./jjTypes.js";
 import assert from "assert/strict";
+import type { Octokit } from "octokit";
 
 // Helper to create a mock segment
 function createMockSegment(
@@ -342,5 +344,122 @@ suite("validatePRContent", () => {
 
     const mismatches = validatePRContent(bookmarks, existingPRs, segments);
     assert.equal(mismatches.length, 0);
+  });
+});
+
+suite("checkForkRelationship", () => {
+  // Helper to create a mock Octokit with customizable repo.get response
+  function createMockOctokit(repoData: {
+    fork?: boolean;
+    parent?: { owner: { login: string }; name: string } | null;
+  } | Error): Octokit {
+    return {
+      rest: {
+        repos: {
+          get: async () => {
+            if (repoData instanceof Error) {
+              throw repoData;
+            }
+            return { data: repoData };
+          },
+        },
+      },
+    } as unknown as Octokit;
+  }
+
+  test("returns undefined when origin and target are the same", async () => {
+    const octokit = createMockOctokit({ fork: false });
+    const result = await checkForkRelationship(
+      octokit,
+      "myuser",
+      "myrepo",
+      "myuser",
+      "myrepo",
+    );
+    assert.equal(result, undefined);
+  });
+
+  test("returns undefined when origin and target are same (case insensitive)", async () => {
+    const octokit = createMockOctokit({ fork: false });
+    const result = await checkForkRelationship(
+      octokit,
+      "MyUser",
+      "MyRepo",
+      "myuser",
+      "myrepo",
+    );
+    assert.equal(result, undefined);
+  });
+
+  test("returns origin owner when origin is a fork of target", async () => {
+    const octokit = createMockOctokit({
+      fork: true,
+      parent: { owner: { login: "upstream" }, name: "mainrepo" },
+    });
+    const result = await checkForkRelationship(
+      octokit,
+      "myuser",
+      "myrepo",
+      "upstream",
+      "mainrepo",
+    );
+    assert.equal(result, "myuser");
+  });
+
+  test("returns origin owner when fork parent matches target (case insensitive)", async () => {
+    const octokit = createMockOctokit({
+      fork: true,
+      parent: { owner: { login: "Upstream" }, name: "MainRepo" },
+    });
+    const result = await checkForkRelationship(
+      octokit,
+      "myuser",
+      "myrepo",
+      "upstream",
+      "mainrepo",
+    );
+    assert.equal(result, "myuser");
+  });
+
+  test("returns undefined when repo is not a fork", async () => {
+    const octokit = createMockOctokit({
+      fork: false,
+      parent: null,
+    });
+    const result = await checkForkRelationship(
+      octokit,
+      "myuser",
+      "myrepo",
+      "upstream",
+      "mainrepo",
+    );
+    assert.equal(result, undefined);
+  });
+
+  test("returns undefined when fork parent does not match target", async () => {
+    const octokit = createMockOctokit({
+      fork: true,
+      parent: { owner: { login: "other-owner" }, name: "other-repo" },
+    });
+    const result = await checkForkRelationship(
+      octokit,
+      "myuser",
+      "myrepo",
+      "upstream",
+      "mainrepo",
+    );
+    assert.equal(result, undefined);
+  });
+
+  test("returns undefined when API call fails", async () => {
+    const octokit = createMockOctokit(new Error("API Error"));
+    const result = await checkForkRelationship(
+      octokit,
+      "myuser",
+      "myrepo",
+      "upstream",
+      "mainrepo",
+    );
+    assert.equal(result, undefined);
   });
 });

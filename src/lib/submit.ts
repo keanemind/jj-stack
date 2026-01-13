@@ -185,7 +185,51 @@ export async function getGitHubRepoInfo(
 }
 
 /**
- * Get the GitHub configuration from environment or config
+ * Check if a repository is a fork of another repository.
+ * Returns the fork owner if originRepo is a fork of targetRepo, undefined otherwise.
+ */
+export async function checkForkRelationship(
+  octokit: Octokit,
+  originOwner: string,
+  originRepo: string,
+  targetOwner: string,
+  targetRepo: string,
+): Promise<string | undefined> {
+  // If origin and target are the same, not a fork workflow
+  if (
+    originOwner.toLowerCase() === targetOwner.toLowerCase() &&
+    originRepo.toLowerCase() === targetRepo.toLowerCase()
+  ) {
+    return undefined;
+  }
+
+  try {
+    // Get info about the origin repo to check if it's a fork
+    const { data: originRepoData } = await octokit.rest.repos.get({
+      owner: originOwner,
+      repo: originRepo,
+    });
+
+    // Check if origin is a fork and its parent matches the target
+    if (
+      originRepoData.fork &&
+      originRepoData.parent &&
+      originRepoData.parent.owner.login.toLowerCase() ===
+        targetOwner.toLowerCase() &&
+      originRepoData.parent.name.toLowerCase() === targetRepo.toLowerCase()
+    ) {
+      return originOwner;
+    }
+
+    return undefined;
+  } catch (error) {
+    // If we can't fetch repo info, assume not a fork
+    return undefined;
+  }
+}
+
+/**
+ * Get the GitHub configuration from environment or config.
  */
 export async function getGitHubConfig(
   jj: JjFunctions,
@@ -496,12 +540,7 @@ export async function getExistingPRs(
   const results = new Map<string, PullRequestListItem>();
 
   for (const bookmark of bookmarks) {
-    const existingPR = await findExistingPR(
-      octokit,
-      owner,
-      repo,
-      bookmark.name,
-    );
+    const existingPR = await findExistingPR(octokit, owner, repo, bookmark.name);
     if (existingPR) {
       results.set(bookmark.name, existingPR);
     }
@@ -635,6 +674,40 @@ export async function createSubmissionPlan(
     );
 
     const defaultBranch = await jj.getDefaultBranch();
+
+    // Check for fork workflow - this isn't supported because stacked PRs
+    // require intermediate branches to exist on the upstream repository
+    try {
+      const originInfo = await getGitHubRepoInfo(jj, "origin");
+      if (
+        originInfo.owner !== githubConfig.owner ||
+        originInfo.repo !== githubConfig.repo
+      ) {
+        const forkOwner = await checkForkRelationship(
+          githubConfig.octokit,
+          originInfo.owner,
+          originInfo.repo,
+          githubConfig.owner,
+          githubConfig.repo,
+        );
+        if (forkOwner) {
+          throw new Error(
+            `Fork workflows are not supported. ` +
+              `Your 'origin' remote (${originInfo.owner}/${originInfo.repo}) is a fork of the target repository ` +
+              `(${githubConfig.owner}/${githubConfig.repo}).\n\n` +
+              `jj-stack creates stacked PRs, which require pushing branches to the target repository. ` +
+              `When contributing via a fork, you typically don't have push access to the upstream repository.\n\n` +
+              `To contribute to this repository, consider using 'gh pr create' for individual PRs instead.`,
+          );
+        }
+      }
+    } catch (error) {
+      // Re-throw our own error, but ignore errors from getGitHubRepoInfo
+      // (e.g., no origin remote)
+      if (error instanceof Error && error.message.includes("Fork workflows")) {
+        throw error;
+      }
+    }
 
     // Validate existing PRs against expected base branches
     const bookmarksNeedingPRBaseUpdate = validatePRBases(

@@ -23,6 +23,7 @@ Unlike analogous tools for Git, jj-stack is much simpler because it is not an ab
 - Jujutsu (jj) version 0.30.0 or later
 - Git repository with GitHub remote
 - GitHub authentication (multiple methods supported)
+- Push access to the target repository (fork workflows are not supported)
 
 ## Setup
 

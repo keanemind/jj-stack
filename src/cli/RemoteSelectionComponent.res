@@ -78,7 +78,9 @@ let make = (~remotes: array<JJTypes.gitRemote>, ~onComplete: string => unit) => 
 
   // AIDEV-NOTE: Render the remote selection interface
   <React.Fragment>
-    <Text> {React.string("Multiple GitHub remotes found. Please select one:\n\n")} </Text>
+    <Text>
+      {React.string("Multiple GitHub remotes found. Select a remote to push bookmarks and create PRs:\n\n")}
+    </Text>
     {React.array(
       remotes->Array.mapWithIndex((remote, remoteIndex) => {
         let isFocused = remoteIndex == selectionState.focusedRemoteIndex
