@@ -67,12 +67,20 @@ export interface SubmissionPlan {
     expectedBaseBranchOptions: string[];
     pr: PullRequest;
   }[];
+  bookmarksNeedingPRContentUpdate: {
+    bookmark: Bookmark;
+    pr: PullRequest;
+    currentTitle: string;
+    currentBody: string | undefined;
+    expectedTitle: string;
+    expectedBody: string | undefined;
+  }[];
   repoInfo: { owner: string; repo: string };
   existingPRs: Map<string, PullRequest>;
   remoteName: string;
 }
 
-// Phase 3: Execution callbacks (unchanged from before)
+// Phase 3: Execution callbacks
 export interface ExecutionCallbacks {
   onPushStarted?: (bookmark: Bookmark, remote: string) => void;
   onPushCompleted?: (bookmark: Bookmark, remote: string) => void;
@@ -84,6 +92,8 @@ export interface ExecutionCallbacks {
     newBase: string,
   ) => void;
   onPRBaseUpdateCompleted?: (bookmark: Bookmark, pr: PullRequest) => void;
+  onPRContentUpdateStarted?: (bookmark: Bookmark) => void;
+  onPRContentUpdateCompleted?: (bookmark: Bookmark, pr: PullRequest) => void;
   onError?: (error: Error, context: string) => void;
 }
 
@@ -91,7 +101,8 @@ export interface SubmissionResult {
   success: boolean;
   pushedBookmarks: Bookmark[];
   createdPRs: Array<{ bookmark: Bookmark; pr: PullRequest }>;
-  updatedPRs: Array<{ bookmark: Bookmark; pr: PullRequest }>;
+  updatedPRBases: Array<{ bookmark: Bookmark; pr: PullRequest }>;
+  updatedPRContent: Array<{ bookmark: Bookmark; pr: PullRequest }>;
   errors: Array<{ error: Error; context: string }>;
 }
 
@@ -349,6 +360,28 @@ export async function updatePRBase(
   return result.data;
 }
 
+/**
+ * Update the title and/or body of an existing PR
+ */
+export async function updatePRContent(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  prNumber: number,
+  title: string,
+  body: string | undefined,
+): Promise<PullRequestItem> {
+  const result = await octokit.rest.pulls.update({
+    owner,
+    repo,
+    pull_number: prNumber,
+    title,
+    body,
+  });
+
+  return result.data;
+}
+
 const commentDataPrefix = "<!--- JJ-STACK_INFO: ";
 const commentDataPostfix = " --->";
 const stackCommentFooter =
@@ -524,6 +557,61 @@ export function validatePRBases(
 }
 
 /**
+ * Validate existing PRs against expected title/body and identify mismatches
+ */
+export function validatePRContent(
+  bookmarks: Bookmark[],
+  existingPRs: Map<string, PullRequestListItem | null>,
+  segments: NarrowedBookmarkSegment[],
+): {
+  bookmark: Bookmark;
+  pr: PullRequestListItem;
+  currentTitle: string;
+  currentBody: string | undefined;
+  expectedTitle: string;
+  expectedBody: string | undefined;
+}[] {
+  const mismatches: {
+    bookmark: Bookmark;
+    pr: PullRequestListItem;
+    currentTitle: string;
+    currentBody: string | undefined;
+    expectedTitle: string;
+    expectedBody: string | undefined;
+  }[] = [];
+
+  for (const bookmark of bookmarks) {
+    const existingPR = existingPRs.get(bookmark.name);
+
+    if (existingPR) {
+      const expectedTitle = generatePRTitle(bookmark.name, segments);
+      const expectedBody = generatePRBody(bookmark.name, segments);
+      const currentTitle = existingPR.title;
+      const currentBody = existingPR.body ?? undefined;
+
+      // Check if title differs or body differs (treating null/undefined/empty as equivalent)
+      const titleDiffers = currentTitle !== expectedTitle;
+      const normalizedCurrentBody = currentBody?.trim() || undefined;
+      const normalizedExpectedBody = expectedBody?.trim() || undefined;
+      const bodyDiffers = normalizedCurrentBody !== normalizedExpectedBody;
+
+      if (titleDiffers || bodyDiffers) {
+        mismatches.push({
+          bookmark,
+          pr: existingPR,
+          currentTitle,
+          currentBody,
+          expectedTitle,
+          expectedBody,
+        });
+      }
+    }
+  }
+
+  return mismatches;
+}
+
+/**
  * PHASE 2: Create submission plan from resolved bookmarks
  * AIDEV-NOTE: Takes exactly one bookmark per segment (enforced by CLI)
  */
@@ -554,6 +642,13 @@ export async function createSubmissionPlan(
       existingPRs,
       segments,
       defaultBranch,
+    );
+
+    // Validate existing PRs against expected title/body
+    const bookmarksNeedingPRContentUpdate = validatePRContent(
+      bookmarksToSubmit,
+      existingPRs,
+      segments,
     );
 
     // Determine what actions are needed
@@ -589,6 +684,7 @@ export async function createSubmissionPlan(
       bookmarksNeedingPush,
       bookmarksNeedingPR,
       bookmarksNeedingPRBaseUpdate,
+      bookmarksNeedingPRContentUpdate,
       repoInfo: {
         owner: githubConfig.owner,
         repo: githubConfig.repo,
@@ -620,7 +716,8 @@ export async function executeSubmissionPlan(
     success: true,
     pushedBookmarks: [],
     createdPRs: [],
-    updatedPRs: [],
+    updatedPRBases: [],
+    updatedPRContent: [],
     errors: [],
   };
 
@@ -668,10 +765,38 @@ export async function executeSubmissionPlan(
         );
 
         callbacks?.onPRBaseUpdateCompleted?.(bookmark, updatedPR);
-        result.updatedPRs.push({ bookmark, pr: updatedPR });
+        result.updatedPRBases.push({ bookmark, pr: updatedPR });
       } catch (error) {
         throw new Error(
           `Error updating PR base for ${bookmark.name}: ${String(error)}`,
+        );
+      }
+    }
+
+    // Update PR content (title/body) for existing PRs that need it
+    for (const {
+      bookmark,
+      pr,
+      expectedTitle,
+      expectedBody,
+    } of plan.bookmarksNeedingPRContentUpdate) {
+      try {
+        callbacks?.onPRContentUpdateStarted?.(bookmark);
+
+        const updatedPR = await updatePRContent(
+          githubConfig.octokit,
+          githubConfig.owner,
+          githubConfig.repo,
+          pr.number,
+          expectedTitle,
+          expectedBody,
+        );
+
+        callbacks?.onPRContentUpdateCompleted?.(bookmark, updatedPR);
+        result.updatedPRContent.push({ bookmark, pr: updatedPR });
+      } catch (error) {
+        throw new Error(
+          `Error updating PR content for ${bookmark.name}: ${String(error)}`,
         );
       }
     }

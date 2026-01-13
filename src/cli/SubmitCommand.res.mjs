@@ -66,6 +66,12 @@ function createExecutionCallbacks() {
               console.log("✅ Updated PR base for " + bookmark.name + ": " + pr.html_url);
               console.log("   New Base: " + pr.base.ref + " <- Head: " + pr.head.ref);
             }),
+          onPRContentUpdateStarted: (function (bookmark) {
+              console.log("Updating PR title/description for " + bookmark.name + "...");
+            }),
+          onPRContentUpdateCompleted: (function (bookmark, pr) {
+              console.log("✅ Updated PR title/description for " + bookmark.name + ": " + pr.html_url);
+            }),
           onError: (function (error, context) {
               var errorMessage = Core__Option.getOr(error.message, "Unknown error");
               console.error("❌ Error (" + context + "): " + errorMessage);
@@ -108,6 +114,20 @@ async function runSubmit(jjFunctions, bookmarkName, changeGraph, dryRun, remote)
             console.log("   • " + item.bookmark.name + ": " + item.currentBaseBranch + " → " + item.expectedBaseBranchOptions.join(" or "));
           });
     }
+    if (plan.bookmarksNeedingPRContentUpdate.length > 0) {
+      console.log("📝 Would update: " + plan.bookmarksNeedingPRContentUpdate.length.toString() + " PR title/description(s)");
+      plan.bookmarksNeedingPRContentUpdate.forEach(function (item) {
+            console.log("   • " + item.bookmark.name);
+            if (item.currentTitle !== item.expectedTitle) {
+              console.log("     Title: \"" + item.currentTitle + "\" → \"" + item.expectedTitle + "\"");
+            }
+            if (item.currentBody !== item.expectedBody) {
+              console.log("     Description: (will be updated)");
+              return ;
+            }
+            
+          });
+    }
     console.log("=".repeat(50));
     console.log("✅ Dry run completed successfully!");
     return ;
@@ -127,11 +147,17 @@ async function runSubmit(jjFunctions, bookmarkName, changeGraph, dryRun, remote)
           });
       console.log("   📝 Created PRs: " + createdPrBookmarks.join(", "));
     }
-    if (result.updatedPRs.length > 0) {
-      var updatedPrBookmarks = result.updatedPRs.map(function (pr) {
+    if (result.updatedPRBases.length > 0) {
+      var updatedPrBookmarks = result.updatedPRBases.map(function (pr) {
             return pr.bookmark.name;
           });
-      console.log("   🔄 Updated PRs: " + updatedPrBookmarks.join(", "));
+      console.log("   🔄 Updated PR bases: " + updatedPrBookmarks.join(", "));
+    }
+    if (result.updatedPRContent.length > 0) {
+      var updatedPrBookmarks$1 = result.updatedPRContent.map(function (pr) {
+            return pr.bookmark.name;
+          });
+      console.log("   📝 Updated PR titles/descriptions: " + updatedPrBookmarks$1.join(", "));
     }
     if (result.errors.length > 0) {
       console.error("\n⚠️ Submission completed with errors:");

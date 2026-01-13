@@ -40,12 +40,22 @@ type bookmarkNeedingPRBaseUpdate = {
   pr: pullRequest,
 }
 
+type bookmarkNeedingPRContentUpdate = {
+  bookmark: JJTypes.bookmark,
+  pr: pullRequest,
+  currentTitle: string,
+  currentBody: option<string>,
+  expectedTitle: string,
+  expectedBody: option<string>,
+}
+
 type submissionPlan = {
   targetBookmark: string,
   bookmarksToSubmit: array<JJTypes.bookmark>,
   bookmarksNeedingPush: array<JJTypes.bookmark>,
   bookmarksNeedingPR: array<bookmarkNeedingPR>,
   bookmarksNeedingPRBaseUpdate: array<bookmarkNeedingPRBaseUpdate>,
+  bookmarksNeedingPRContentUpdate: array<bookmarkNeedingPRContentUpdate>,
   repoInfo: repoInfo,
   existingPRs: Map.t<string, option<pullRequest>>,
   remoteName: string,
@@ -63,6 +73,8 @@ type submissionCallbacks = {
   onPRCompleted: option<(JJTypes.bookmark, pullRequest) => unit>,
   onPRBaseUpdateStarted: option<(JJTypes.bookmark, string, string) => unit>,
   onPRBaseUpdateCompleted: option<(JJTypes.bookmark, pullRequest) => unit>,
+  onPRContentUpdateStarted: option<JJTypes.bookmark => unit>,
+  onPRContentUpdateCompleted: option<(JJTypes.bookmark, pullRequest) => unit>,
   onError: option<(Exn.t, string) => unit>,
 }
 
@@ -80,7 +92,8 @@ type submissionResult = {
   success: bool,
   pushedBookmarks: array<JJTypes.bookmark>,
   createdPRs: array<createdOrUpdatedPr>,
-  updatedPRs: array<createdOrUpdatedPr>,
+  updatedPRBases: array<createdOrUpdatedPr>,
+  updatedPRContent: array<createdOrUpdatedPr>,
   errors: array<errorWithContext>,
 }
 
@@ -174,6 +187,16 @@ let createExecutionCallbacks = (): 'executionCallbacks => {
         Console.log(`   New Base: ${pr.base.ref} <- Head: ${pr.head.ref}`)
       },
     ),
+    "onPRContentUpdateStarted": Some(
+      (bookmark: JJTypes.bookmark) => {
+        Console.log(`Updating PR title/description for ${bookmark.name}...`)
+      },
+    ),
+    "onPRContentUpdateCompleted": Some(
+      (bookmark: JJTypes.bookmark, pr: pullRequest) => {
+        Console.log(`✅ Updated PR title/description for ${bookmark.name}: ${pr.html_url}`)
+      },
+    ),
     "onError": Some(
       (error: Exn.t, context: string) => {
         let errorMessage = error->Exn.message->Option.getOr("Unknown error")
@@ -252,6 +275,23 @@ let runSubmit = async (
       })
     }
 
+    if plan.bookmarksNeedingPRContentUpdate->Array.length > 0 {
+      Console.log(
+        `📝 Would update: ${plan.bookmarksNeedingPRContentUpdate
+          ->Array.length
+          ->Int.toString} PR title/description(s)`,
+      )
+      plan.bookmarksNeedingPRContentUpdate->Array.forEach(item => {
+        Console.log(`   • ${item.bookmark.name}`)
+        if item.currentTitle !== item.expectedTitle {
+          Console.log(`     Title: "${item.currentTitle}" → "${item.expectedTitle}"`)
+        }
+        if item.currentBody !== item.expectedBody {
+          Console.log(`     Description: (will be updated)`)
+        }
+      })
+    }
+
     Console.log("="->String.repeat(50))
     Console.log(`✅ Dry run completed successfully!`)
   } else {
@@ -278,9 +318,14 @@ let runSubmit = async (
         Console.log(`   📝 Created PRs: ${createdPrBookmarks->Array.join(", ")}`)
       }
 
-      if result.updatedPRs->Array.length > 0 {
-        let updatedPrBookmarks = result.updatedPRs->Array.map(pr => pr.bookmark.name)
-        Console.log(`   🔄 Updated PRs: ${updatedPrBookmarks->Array.join(", ")}`)
+      if result.updatedPRBases->Array.length > 0 {
+        let updatedPrBookmarks = result.updatedPRBases->Array.map(pr => pr.bookmark.name)
+        Console.log(`   🔄 Updated PR bases: ${updatedPrBookmarks->Array.join(", ")}`)
+      }
+
+      if result.updatedPRContent->Array.length > 0 {
+        let updatedPrBookmarks = result.updatedPRContent->Array.map(pr => pr.bookmark.name)
+        Console.log(`   📝 Updated PR titles/descriptions: ${updatedPrBookmarks->Array.join(", ")}`)
       }
 
       if result.errors->Array.length > 0 {

@@ -244,9 +244,11 @@ This command will:
    - If the bookmark is stacked on another bookmark, use that as the base
    - Otherwise, use `main`, `master`, or `trunk` (in descending priority order) as the base branch
 1. Push bookmarks to the remote repository
-1. Create PRs that don't exist yet, and update the base of PRs that have an out of date base
+1. Create PRs that don't exist yet, and update existing PRs as needed:
    - Each PR's title will be the first line of the description of the change the bookmark points to; that's the latest change on the Git branch
    - The rest of the description (after the first line) becomes the PR body
+   - If you change the jj description, the PR title and body will be updated to match
+   - PR base branches are updated if the stacking order changes
 1. Add or update comments on each PR to help reviewers navigate the stack
 
 #### Dry Run Mode
