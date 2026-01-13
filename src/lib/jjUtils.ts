@@ -179,6 +179,7 @@ const LogEntrySchema = v.object({
   authorName: v.string(),
   authorEmail: v.string(),
   descriptionFirstLine: v.string(),
+  description: v.string(),
   parents: v.array(v.string()),
   localBookmarks: v.array(v.string()),
   remoteBookmarks: v.array(v.string()),
@@ -198,14 +199,15 @@ function getBranchChangesPaginated(
   lastSeenCommit?: string,
 ): Promise<LogEntry[]> {
   return new Promise((resolve, reject) => {
-    const jjTemplate = `'{ "commitId":' ++ commit_id.short().escape_json() ++ ', ' ++ '"changeId":' 
-++ change_id.short().escape_json() ++ ', ' ++ '"authorName":' ++ author.name().escape_json() ++ 
+    const jjTemplate = `'{ "commitId":' ++ commit_id.short().escape_json() ++ ', ' ++ '"changeId":'
+++ change_id.short().escape_json() ++ ', ' ++ '"authorName":' ++ author.name().escape_json() ++
 ', ' ++ '"authorEmail":' ++ stringify(author.email().local() ++ '@' ++
-author.email().domain()).escape_json() ++ ', ' ++ '"descriptionFirstLine":' ++ 
-description.first_line().trim().escape_json() ++ ', ' ++ '"parents": [' ++ parents.map(|p| 
-p.commit_id().short().escape_json()).join(",") ++ '], ' ++ '"localBookmarks": [' ++ 
+author.email().domain()).escape_json() ++ ', ' ++ '"descriptionFirstLine":' ++
+description.first_line().trim().escape_json() ++ ', ' ++ '"description":' ++
+description.escape_json() ++ ', ' ++ '"parents": [' ++ parents.map(|p|
+p.commit_id().short().escape_json()).join(",") ++ '], ' ++ '"localBookmarks": [' ++
 local_bookmarks.map(|b| b.name().escape_json()).join(",") ++ '], ' ++ '"remoteBookmarks": [' ++
-remote_bookmarks.map(|b| stringify(b.name() ++ '@' ++ b.remote()).escape_json()).join(",") ++ 
+remote_bookmarks.map(|b| stringify(b.name() ++ '@' ++ b.remote()).escape_json()).join(",") ++
 '], ' ++ '"isCurrentWorkingCopy":' ++ current_working_copy ++ ', ' ++
 '"authoredAt":' ++ author.timestamp().format('%+').escape_json() ++ ', ' ++
 '"committedAt":' ++ committer.timestamp().format('%+').escape_json() ++ ' }\n'`;
@@ -251,6 +253,7 @@ remote_bookmarks.map(|b| stringify(b.name() ++ '@' ++ b.remote()).escape_json())
               authorName: rawChange.authorName,
               authorEmail: rawChange.authorEmail,
               descriptionFirstLine: rawChange.descriptionFirstLine,
+              description: rawChange.description,
               parents: rawChange.parents,
               localBookmarks: rawChange.localBookmarks,
               remoteBookmarks: rawChange.remoteBookmarks,

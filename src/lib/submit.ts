@@ -59,7 +59,7 @@ export interface SubmissionPlan {
   bookmarksNeedingPR: {
     bookmark: Bookmark;
     baseBranchOptions: string[];
-    prContent: { title: string };
+    prContent: { title: string; body: string | undefined };
   }[];
   bookmarksNeedingPRBaseUpdate: {
     bookmark: Bookmark;
@@ -270,6 +270,42 @@ export function generatePRTitle(
 }
 
 /**
+ * Generate PR body from the bookmark's commits.
+ * The body is extracted from the full description by removing the first line (title).
+ */
+export function generatePRBody(
+  bookmarkName: string,
+  segments: NarrowedBookmarkSegment[],
+): string | undefined {
+  // Find the segment containing this bookmark
+  const segment = segments.find((s) => s.bookmark.name === bookmarkName);
+  if (!segment) {
+    throw new Error(`Segment not found for bookmark ${bookmarkName}`);
+  }
+
+  if (segment.changes.length === 0) {
+    throw new Error(`No changes found for bookmark ${bookmarkName}`);
+  }
+
+  const fullDescription = segment.changes[0].description;
+  if (!fullDescription) {
+    return undefined;
+  }
+
+  // Split by newlines, skip the first line (title), and join the rest
+  const lines = fullDescription.split("\n");
+  if (lines.length <= 1) {
+    return undefined;
+  }
+
+  // Skip the first line and any leading empty lines after it
+  const bodyLines = lines.slice(1);
+  const body = bodyLines.join("\n").trim();
+
+  return body || undefined;
+}
+
+/**
  * Create a new PR
  */
 export async function createPR(
@@ -279,11 +315,13 @@ export async function createPR(
   bookmarkName: string,
   baseBranch: string,
   title: string,
+  body: string | undefined,
 ): Promise<PullRequestItem> {
   const result = await octokit.rest.pulls.create({
     owner,
     repo,
     title,
+    body,
     head: bookmarkName,
     base: baseBranch,
   });
@@ -537,7 +575,10 @@ export async function createSubmissionPlan(
             segments,
             defaultBranch,
           ),
-          prContent: { title: generatePRTitle(bookmark.name, segments) },
+          prContent: {
+            title: generatePRTitle(bookmark.name, segments),
+            body: generatePRBody(bookmark.name, segments),
+          },
         });
       }
     }
@@ -661,6 +702,7 @@ export async function executeSubmissionPlan(
           bookmark.name,
           baseBranchOptions[0],
           prContent.title,
+          prContent.body,
         );
 
         callbacks?.onPRCompleted?.(bookmark, pr);

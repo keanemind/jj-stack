@@ -246,6 +246,7 @@ This command will:
 1. Push bookmarks to the remote repository
 1. Create PRs that don't exist yet, and update the base of PRs that have an out of date base
    - Each PR's title will be the first line of the description of the change the bookmark points to; that's the latest change on the Git branch
+   - The rest of the description (after the first line) becomes the PR body
 1. Add or update comments on each PR to help reviewers navigate the stack
 
 #### Dry Run Mode

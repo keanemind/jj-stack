@@ -6,7 +6,7 @@
 @module("../lib/jjUtils.js")
 external buildChangeGraph: JJTypes.jjFunctions => promise<JJTypes.changeGraph> = "buildChangeGraph"
 
-type prContent = {title: string}
+type prContent = {title: string, body: option<string>}
 
 type bookmarkNeedingPR = {
   bookmark: JJTypes.bookmark,
