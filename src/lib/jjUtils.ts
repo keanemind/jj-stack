@@ -415,10 +415,15 @@ function groupSegmentsIntoStacks(
     for (const changeId of stackChangeIds) {
       const segment = bookmarkedChangeIdToSegment.get(changeId)!;
 
+      // AIDEV-NOTE: Filter out bookmarks not in the user's bookmark map. This can happen
+      // when a commit has local bookmarks from other users (different author email) that
+      // aren't returned by getMyBookmarks() which filters by `mine() ~ trunk()`.
+      const segmentBookmarks = segment[0].localBookmarks
+        .map((bookmarkName) => bookmarks.get(bookmarkName))
+        .filter((b): b is Bookmark => b !== undefined);
+
       segments.push({
-        bookmarks: segment[0].localBookmarks.map(
-          (bookmarkName) => bookmarks.get(bookmarkName)!,
-        ),
+        bookmarks: segmentBookmarks,
         changes: segment,
       });
     }
