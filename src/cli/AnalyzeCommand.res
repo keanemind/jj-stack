@@ -19,7 +19,12 @@ external getExistingPRs: (
   array<string>,
 ) => promise<Map.t<string, SubmitCommand.pullRequest>> = "getExistingPRs"
 
-let analyzeCommand = async (jjFunctions: JJTypes.jjFunctions, ~remote: string, ~dryRun: bool) => {
+let analyzeCommand = async (
+  jjFunctions: JJTypes.jjFunctions,
+  ~remote: string,
+  ~dryRun: bool,
+  ~draft: bool,
+) => {
   Console.log("Fetching from remote...")
 
   try {
@@ -195,5 +200,6 @@ let analyzeCommand = async (jjFunctions: JJTypes.jjFunctions, ~remote: string, ~
     changeGraph,
     dryRun,
     remote,
+    draft,
   )
 }
