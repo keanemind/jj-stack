@@ -1,5 +1,6 @@
 @scope("process") @val external argv: array<string> = "argv"
 @scope("process") @val external exit: int => unit = "exit"
+@scope(("process", "env")) @val external jjStackDraftEnv: option<string> = "JJ_STACK_DRAFT"
 
 // AIDEV-NOTE: Main CLI entry point implementing all jj-stack commands:
 // - Default (no args): Interactive change graph analysis and stack selection
@@ -30,7 +31,7 @@ USAGE:
 COMMANDS:
   submit <bookmark>     Submit a bookmark and all downstack bookmarks as PRs
     --dry-run           Show what would be done without making changes
-    --draft             Create new PRs as drafts
+    --draft             Create any new pull requests as drafts
     --remote <name>     Use the specified Git remote (must be a GitHub remote)
 
   auth test             Test GitHub authentication
@@ -128,11 +129,13 @@ let main = async () => {
     }
     let jjFunctions = createJjFunctions(jjConfig)
 
+    let draftDefault = jjStackDraftEnv == Some("true")
+
     let parsed = parseArgs({
       "options": {
         "remote": {"type": "string"},
         "dry-run": {"type": "boolean", "default": false},
-        "draft": {"type": "boolean", "default": false},
+        "draft": {"type": "boolean", "default": draftDefault},
         "help": {"type": "boolean", "short": "h", "default": false},
       },
       "allowPositionals": true,

@@ -118,6 +118,7 @@ For more details, see [AUTHENTICATION.md](./AUTHENTICATION.md)
 - `GITHUB_OWNER` (optional): Override auto-detected repository owner
 - `GITHUB_REPO` (optional): Override auto-detected repository name
 - `JJ_PATH` (optional): Custom path to jj executable
+- `JJ_STACK_DRAFT=true` (optional): Create newly opened pull requests as drafts by default
 
 ## Getting started
 
@@ -248,11 +249,13 @@ This command will:
    - Each PR's title will be the first line of the description of the change the bookmark points to; that's the latest change on the Git branch
 1. Add or update comments on each PR to help reviewers navigate the stack
 
-Use `--draft` to create any new PRs as drafts. Existing open PRs are not marked as draft or ready for review; their base branch may still be updated when needed.
+Use `--draft` to create any newly opened pull requests as drafts. Existing open PRs are not marked as draft or ready for review; their base branch may still be updated when needed.
 
 ```bash
 jst submit my-feature --draft
 ```
+
+Set `JJ_STACK_DRAFT=true` to make this your local default without passing `--draft` each time.
 
 #### Dry Run Mode
 
