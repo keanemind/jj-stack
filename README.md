@@ -223,7 +223,7 @@ jst auth help
 ### Submit a stack of bookmarks as PRs
 
 ```bash
-jst submit <bookmark-name> [--dry-run]
+jst submit <bookmark-name> [--dry-run] [--draft]
 ```
 
 This command submits the specified bookmark and all bookmarks below it (downstack toward trunk) as pull requests.
@@ -247,6 +247,12 @@ This command will:
 1. Create PRs that don't exist yet, and update the base of PRs that have an out of date base
    - Each PR's title will be the first line of the description of the change the bookmark points to; that's the latest change on the Git branch
 1. Add or update comments on each PR to help reviewers navigate the stack
+
+Use `--draft` to create any new PRs as drafts. Existing open PRs are not marked as draft or ready for review; their base branch may still be updated when needed.
+
+```bash
+jst submit my-feature --draft
+```
 
 #### Dry Run Mode
 

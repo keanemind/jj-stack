@@ -279,6 +279,7 @@ export async function createPR(
   bookmarkName: string,
   baseBranch: string,
   title: string,
+  draft = false,
 ): Promise<PullRequestItem> {
   const result = await octokit.rest.pulls.create({
     owner,
@@ -286,6 +287,7 @@ export async function createPR(
     title,
     head: bookmarkName,
     base: baseBranch,
+    ...(draft ? { draft: true } : {}),
   });
 
   return result.data;
@@ -574,6 +576,7 @@ export async function executeSubmissionPlan(
   plan: SubmissionPlan,
   githubConfig: GitHubConfig,
   callbacks?: ExecutionCallbacks,
+  draft = false,
 ): Promise<SubmissionResult> {
   const result: SubmissionResult = {
     success: true,
@@ -661,6 +664,7 @@ export async function executeSubmissionPlan(
           bookmark.name,
           baseBranchOptions[0],
           prContent.title,
+          draft,
         );
 
         callbacks?.onPRCompleted?.(bookmark, pr);

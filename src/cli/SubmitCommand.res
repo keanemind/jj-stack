@@ -111,13 +111,14 @@ external executeSubmissionPlan: (
   submissionPlan,
   'githubConfig,
   option<'executionCallbacks>,
+  bool,
 ) => promise<submissionResult> = "executeSubmissionPlan"
 
 @module("../lib/submit.js")
 external getGitHubConfig: (JJTypes.jjFunctions, string) => promise<'githubConfig> =
   "getGitHubConfig"
 
-type submitOptions = {dryRun?: bool, remote?: string}
+type submitOptions = {dryRun?: bool, remote?: string, draft?: bool}
 
 /**
  * Format bookmark status for display
@@ -189,6 +190,7 @@ let runSubmit = async (
   changeGraph: JJTypes.changeGraph,
   dryRun: bool,
   remote: string,
+  draft: bool,
 ) => {
   // PHASE 1: Analyze the submission graph
   Console.log(`🔍 Analyzing submission requirements for: ${bookmarkName}`)
@@ -232,7 +234,9 @@ let runSubmit = async (
       Console.log(`📝 Would create: ${plan.bookmarksNeedingPR->Array.length->Int.toString} PR(s)`)
       plan.bookmarksNeedingPR->Array.forEach(item => {
         Console.log(
-          `   • ${item.bookmark.name} (base: ${item.baseBranchOptions->Array.join(" or ")})`,
+          `   • ${item.bookmark.name} (base: ${item.baseBranchOptions->Array.join(" or ")}${draft
+              ? ", draft"
+              : ""})`,
         )
       })
     }
@@ -262,6 +266,7 @@ let runSubmit = async (
       plan,
       githubConfig,
       Some(executionCallbacks),
+      draft,
     )
 
     if result.success {
@@ -309,6 +314,10 @@ let submitCommand = async (
   | Some({?dryRun}) => dryRun->Option.getOr(false)
   | None => false
   }
+  let draft = switch options {
+  | Some({?draft}) => draft->Option.getOr(false)
+  | None => false
+  }
   let remote = switch options {
   | Some({?remote}) =>
     switch remote {
@@ -346,5 +355,5 @@ let submitCommand = async (
     Console.log() // add space after the message
   }
 
-  await runSubmit(jjFunctions, bookmarkName, changeGraph, dryRun, remote)
+  await runSubmit(jjFunctions, bookmarkName, changeGraph, dryRun, remote, draft)
 }

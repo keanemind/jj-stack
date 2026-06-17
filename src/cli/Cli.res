@@ -30,6 +30,7 @@ USAGE:
 COMMANDS:
   submit <bookmark>     Submit a bookmark and all downstack bookmarks as PRs
     --dry-run           Show what would be done without making changes
+    --draft             Create new PRs as drafts
     --remote <name>     Use the specified Git remote (must be a GitHub remote)
 
   auth test             Test GitHub authentication
@@ -45,6 +46,7 @@ EXAMPLES:
   jj-stack                        # Show change graph
   jj-stack submit feature-branch  # Submit feature-branch and downstack as PRs
   jj-stack submit feature-branch --dry-run  # Preview what would be done
+  jj-stack submit feature-branch --draft  # Create new PRs as drafts
   jj-stack submit feature-branch --remote upstream  # Use a specific remote
   jj-stack auth test              # Test GitHub authentication
 
@@ -130,6 +132,7 @@ let main = async () => {
       "options": {
         "remote": {"type": "string"},
         "dry-run": {"type": "boolean", "default": false},
+        "draft": {"type": "boolean", "default": false},
         "help": {"type": "boolean", "short": "h", "default": false},
       },
       "allowPositionals": true,
@@ -155,6 +158,14 @@ let main = async () => {
       }
     | None => false
     }
+    let isDraft = switch Js.Dict.get(parsed["values"], "draft") {
+    | Some(draft) =>
+      switch draft {
+      | Boolean(b) => b
+      | _ => Exn.raiseError("--draft was used as a string")
+      }
+    | None => false
+    }
     let isHelp = switch Js.Dict.get(parsed["values"], "help") {
     | Some(help) =>
       switch help {
@@ -173,7 +184,12 @@ let main = async () => {
       if isHelp {
         Console.log(help)
       } else {
-        await AnalyzeCommand.analyzeCommand(jjFunctions, ~remote=remoteName, ~dryRun=isDryRun)
+        await AnalyzeCommand.analyzeCommand(
+          jjFunctions,
+          ~remote=remoteName,
+          ~dryRun=isDryRun,
+          ~draft=isDraft,
+        )
       }
     | Some(cmd) =>
       switch cmd {
@@ -188,17 +204,21 @@ let main = async () => {
         }
       | "submit" =>
         if isHelp {
-          Console.error("Usage: jj-stack submit <bookmark-name> [--dry-run] [--remote <name>]")
+          Console.error(
+            "Usage: jj-stack submit <bookmark-name> [--dry-run] [--draft] [--remote <name>]",
+          )
         } else {
           switch subArg {
           | Some(bookmarkName) =>
             await SubmitCommand.submitCommand(
               jjFunctions,
               bookmarkName,
-              ~options={dryRun: isDryRun, remote: remoteName},
+              ~options={dryRun: isDryRun, remote: remoteName, draft: isDraft},
             )
           | None => {
-              Console.error("Usage: jj-stack submit <bookmark-name> [--dry-run] [--remote <name>]")
+              Console.error(
+                "Usage: jj-stack submit <bookmark-name> [--dry-run] [--draft] [--remote <name>]",
+              )
               exit(1)
             }
           }

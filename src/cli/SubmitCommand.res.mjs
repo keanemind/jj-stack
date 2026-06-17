@@ -25,8 +25,8 @@ function createNarrowedSegments(prim0, prim1) {
   return SubmitJs.createNarrowedSegments(prim0, prim1);
 }
 
-function executeSubmissionPlan(prim0, prim1, prim2, prim3) {
-  return SubmitJs.executeSubmissionPlan(prim0, prim1, prim2, prim3);
+function executeSubmissionPlan(prim0, prim1, prim2, prim3, prim4) {
+  return SubmitJs.executeSubmissionPlan(prim0, prim1, prim2, prim3, prim4);
 }
 
 function getGitHubConfig(prim0, prim1) {
@@ -73,7 +73,7 @@ function createExecutionCallbacks() {
         };
 }
 
-async function runSubmit(jjFunctions, bookmarkName, changeGraph, dryRun, remote) {
+async function runSubmit(jjFunctions, bookmarkName, changeGraph, dryRun, remote, draft) {
   console.log("🔍 Analyzing submission requirements for: " + bookmarkName);
   var analysis = SubmitJs.analyzeSubmissionGraph(changeGraph, bookmarkName);
   console.log("✅ Found stack with " + analysis.relevantSegments.length.toString() + " segment(s)");
@@ -99,7 +99,9 @@ async function runSubmit(jjFunctions, bookmarkName, changeGraph, dryRun, remote)
     if (plan.bookmarksNeedingPR.length > 0) {
       console.log("📝 Would create: " + plan.bookmarksNeedingPR.length.toString() + " PR(s)");
       plan.bookmarksNeedingPR.forEach(function (item) {
-            console.log("   • " + item.bookmark.name + " (base: " + item.baseBranchOptions.join(" or ") + ")");
+            console.log("   • " + item.bookmark.name + " (base: " + item.baseBranchOptions.join(" or ") + (
+                  draft ? ", draft" : ""
+                ) + ")");
           });
     }
     if (plan.bookmarksNeedingPRBaseUpdate.length > 0) {
@@ -113,7 +115,7 @@ async function runSubmit(jjFunctions, bookmarkName, changeGraph, dryRun, remote)
     return ;
   }
   var executionCallbacks = createExecutionCallbacks();
-  var result = await executeSubmissionPlan(jjFunctions, plan, githubConfig, Caml_option.some(executionCallbacks));
+  var result = await executeSubmissionPlan(jjFunctions, plan, githubConfig, Caml_option.some(executionCallbacks), draft);
   if (result.success) {
     console.log("\n🎉 Successfully submitted stack up to " + bookmarkName + "!");
     if (result.pushedBookmarks.length > 0) {
@@ -149,6 +151,7 @@ async function runSubmit(jjFunctions, bookmarkName, changeGraph, dryRun, remote)
 
 async function submitCommand(jjFunctions, bookmarkName, options) {
   var dryRun = options !== undefined ? Core__Option.getOr(options.dryRun, false) : false;
+  var draft = options !== undefined ? Core__Option.getOr(options.draft, false) : false;
   var remote;
   if (options !== undefined) {
     var remote$1 = options.remote;
@@ -179,7 +182,7 @@ async function submitCommand(jjFunctions, bookmarkName, options) {
     console.log("ℹ️  Found " + changeGraph.excludedBookmarkCount.toString() + " bookmarks on merge commits or their descendants, ignoring.\n   jj-stack works with linear stacking workflows. Consider using 'jj rebase' to linearize your history before creating stacked pull requests.");
     console.log();
   }
-  return await runSubmit(jjFunctions, bookmarkName, changeGraph, dryRun, remote);
+  return await runSubmit(jjFunctions, bookmarkName, changeGraph, dryRun, remote, draft);
 }
 
 export {
