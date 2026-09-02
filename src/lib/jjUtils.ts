@@ -6,6 +6,7 @@ import type {
   ChangeGraph,
   BookmarkSegment,
   JjConfig,
+  StaleRemoteBookmark,
 } from "./jjTypes.js";
 import * as v from "valibot";
 import { logger } from "./logger.js";
@@ -22,6 +23,8 @@ export type JjFunctions = {
   getGitRemoteList: () => Promise<Array<{ name: string; url: string }>>;
   getDefaultBranch: () => Promise<string>;
   pushBookmark: (bookmarkName: string, remote: string) => Promise<void>;
+  findStaleRemoteBookmarks: (remote: string) => Promise<StaleRemoteBookmark[]>;
+  deleteRemoteBookmark: (bookmarkName: string, remote: string) => Promise<void>;
 };
 
 /**
@@ -60,6 +63,10 @@ export function createJjFunctions(config: JjConfig): JjFunctions {
     getDefaultBranch: () => getDefaultBranch(config),
     pushBookmark: (bookmarkName, remote) =>
       pushBookmark(config, bookmarkName, remote),
+    findStaleRemoteBookmarks: (remote) =>
+      findStaleRemoteBookmarks(config, remote),
+    deleteRemoteBookmark: (bookmarkName, remote) =>
+      deleteRemoteBookmark(config, bookmarkName, remote),
   };
 }
 
@@ -700,9 +707,18 @@ function getDefaultBranch(config: JjConfig): Promise<string> {
 }
 
 /**
- * Push the bookmark to the remote using JJ
+ * Push the bookmark to the remote using JJ.
+ *
+ * `jj git push` enforces a force-with-lease-style safety check: it only moves
+ * the remote bookmark if its current position still matches what JJ last
+ * fetched. If the bookmark was reordered or otherwise rewritten locally,
+ * that check can fail with stale remote-tracking info. Rather than bypassing
+ * the check (e.g. by shelling out to raw `git push --force`, which leaves
+ * JJ's own bookmark tracking out of sync and can leave old, now-immutable
+ * commits pinned in place by `remote_bookmarks()`), we fetch once and retry.
+ * If it still fails after that, we surface the real error instead of forcing.
  */
-function pushBookmark(
+function pushBookmarkOnce(
   config: JjConfig,
   bookmarkName: string,
   remote: string,
@@ -721,10 +737,11 @@ function pushBookmark(
       ],
       (error, stdout, stderr) => {
         if (error) {
-          logger.error(
-            `Failed to push bookmark ${bookmarkName}: ${(error as Error).toString()}`,
+          return reject(
+            new Error(
+              `${(error as Error).message}${stderr ? `\n${stderr}` : ""}`,
+            ),
           );
-          return reject(error as Error);
         }
         if (stderr) {
           logger.warn(`Push bookmark warnings: ${stderr}`);
@@ -734,6 +751,437 @@ function pushBookmark(
           `Successfully pushed bookmark ${bookmarkName} to ${remote}`,
         );
         resolve();
+      },
+    );
+  });
+}
+
+function isNonTrackingBookmarkError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /Non-tracking remote bookmark/i.test(message);
+}
+
+/**
+ * The commit ID of the local (non-remote) target of a bookmark, or
+ * undefined if the bookmark has no local target.
+ */
+function getLocalBookmarkTarget(
+  config: JjConfig,
+  bookmarkName: string,
+): Promise<string | undefined> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      config.binaryPath,
+      [
+        "bookmark",
+        "list",
+        bookmarkName,
+        "--template",
+        `if(present && !remote.present(), normal_target.commit_id().short() ++ "\n", "")`,
+      ],
+      (error, stdout, stderr) => {
+        if (error) {
+          logger.error(
+            `Failed to get local target for bookmark ${bookmarkName}: ${(error as Error).toString()}`,
+          );
+          return reject(error as Error);
+        }
+        if (stderr) {
+          logger.warn(`Bookmark list warnings: ${stderr}`);
+        }
+        const trimmed = stdout.trim();
+        resolve(trimmed === "" ? undefined : trimmed);
+      },
+    );
+  });
+}
+
+/**
+ * `jj git push` refuses to touch a remote bookmark JJ has fetched but never
+ * started tracking (this happens for bookmarks that existed on the remote
+ * before jj-stack ever pushed them locally, or that were left untracked by
+ * an older, raw-`git push`-based version of this tool). Track it - the
+ * sanctioned way to tell JJ "yes, manage this ref normally" - and, since
+ * tracking can surface a bookmark conflict if the now-imported remote
+ * target differs from the local one, resolve that conflict back to the
+ * local target: that's the content the user is actively trying to push.
+ */
+async function trackAndResolveBookmark(
+  config: JjConfig,
+  bookmarkName: string,
+  remote: string,
+): Promise<void> {
+  const localTarget = await getLocalBookmarkTarget(config, bookmarkName);
+
+  await new Promise<void>((resolve, reject) => {
+    execFile(
+      config.binaryPath,
+      ["bookmark", "track", bookmarkName, "--remote", remote],
+      (error, stdout, stderr) => {
+        if (error) {
+          logger.error(
+            `Failed to track bookmark ${bookmarkName}@${remote}: ${(error as Error).toString()}`,
+          );
+          return reject(error as Error);
+        }
+        if (stderr) {
+          logger.warn(`Bookmark track warnings: ${stderr}`);
+        }
+        resolve();
+      },
+    );
+  });
+
+  if (localTarget === undefined) return;
+
+  const targetAfterTracking = await getLocalBookmarkTarget(config, bookmarkName);
+  if (targetAfterTracking === localTarget) return; // no conflict resulted
+
+  logger.warn(
+    `Tracking ${bookmarkName}@${remote} produced a bookmark conflict; resetting ${bookmarkName} to its pre-tracking local target ${localTarget}.`,
+  );
+  await new Promise<void>((resolve, reject) => {
+    execFile(
+      config.binaryPath,
+      ["bookmark", "set", bookmarkName, "--to", localTarget],
+      (error, stdout, stderr) => {
+        if (error) {
+          logger.error(
+            `Failed to reset bookmark ${bookmarkName} to ${localTarget}: ${(error as Error).toString()}`,
+          );
+          return reject(error as Error);
+        }
+        if (stderr) {
+          logger.warn(`Bookmark set warnings: ${stderr}`);
+        }
+        resolve();
+      },
+    );
+  });
+}
+
+async function pushBookmark(
+  config: JjConfig,
+  bookmarkName: string,
+  remote: string,
+): Promise<void> {
+  try {
+    await pushBookmarkOnce(config, bookmarkName, remote);
+  } catch (firstError) {
+    if (isNonTrackingBookmarkError(firstError)) {
+      logger.warn(
+        `Push of bookmark ${bookmarkName} failed because JJ hasn't started tracking ${bookmarkName}@${remote} yet. Tracking it and retrying once.`,
+      );
+      try {
+        await trackAndResolveBookmark(config, bookmarkName, remote);
+      } catch (trackError) {
+        logger.error(
+          `Failed to track ${bookmarkName}@${remote} before retrying push: ${(trackError as Error).toString()}`,
+        );
+        throw firstError;
+      }
+    } else {
+      logger.warn(
+        `Push of bookmark ${bookmarkName} failed, possibly due to stale remote-tracking state. Fetching and retrying once: ${(firstError as Error).message}`,
+      );
+      try {
+        await gitFetch(config);
+      } catch (fetchError) {
+        logger.error(
+          `Failed to fetch before retrying push of ${bookmarkName}: ${(fetchError as Error).toString()}`,
+        );
+        throw firstError;
+      }
+    }
+
+    try {
+      await pushBookmarkOnce(config, bookmarkName, remote);
+    } catch (secondError) {
+      logger.error(
+        `Failed to push bookmark ${bookmarkName} even after fetching/tracking and retrying: ${(secondError as Error).message}`,
+      );
+      throw new Error(
+        `Failed to push bookmark ${bookmarkName} to ${remote} even after a fetch-and-retry. ` +
+          `This usually means the remote branch was changed by something other than jj-stack ` +
+          `(e.g. GitHub's stack UI, or a manual push) since JJ last fetched. Inspect the remote ` +
+          `branch and your local bookmark before pushing again.\n${(secondError as Error).message}`,
+      );
+    }
+  }
+}
+
+interface BookmarkRemoteRow {
+  name: string;
+  remote: string; // "" means this row is the local target
+  present: boolean;
+  commitId: string;
+  description: string;
+  authorEmail: string;
+}
+
+const BookmarkRemoteRowSchema = v.object({
+  name: v.string(),
+  remote: v.string(),
+  present: v.boolean(),
+  commitId: v.string(),
+  description: v.string(),
+  authorEmail: v.string(),
+});
+
+/**
+ * The current JJ user's configured email, used to scope bookmark cleanup to
+ * commits the user actually authored - never suggest deleting someone
+ * else's (or the shared upstream project's) branches.
+ */
+function getUserEmail(config: JjConfig): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      config.binaryPath,
+      ["config", "get", "user.email"],
+      (error, stdout, stderr) => {
+        if (error) {
+          logger.error(
+            `Failed to get user.email from jj config: ${(error as Error).toString()}`,
+          );
+          return reject(error as Error);
+        }
+        if (stderr) {
+          logger.warn(`jj config get user.email warnings: ${stderr}`);
+        }
+        resolve(stdout.trim());
+      },
+    );
+  });
+}
+
+/**
+ * List every (bookmark, remote-or-local) row JJ knows about, including
+ * bookmarks that only exist as a remote-tracking ref (no local bookmark).
+ */
+function listBookmarkRemoteRows(config: JjConfig): Promise<BookmarkRemoteRow[]> {
+  return new Promise((resolve, reject) => {
+    const template =
+      `'{ "name":' ++ name.escape_json() ++ ', "remote":"' ++ remote ++ '", ' ++
+      '"present":' ++ present ++ ', ' ++
+      '"commitId":' ++ if(present, normal_target.commit_id().short().escape_json(), '""') ++ ', ' ++
+      '"description":' ++ if(present, normal_target.description().first_line().escape_json(), '""') ++ ', ' ++
+      '"authorEmail":' ++ if(present, stringify(normal_target.author().email().local() ++ "@" ++ normal_target.author().email().domain()).escape_json(), '""') ++
+      ' }\n'`;
+
+    execFile(
+      config.binaryPath,
+      ["bookmark", "list", "--all-remotes", "--template", template],
+      (error, stdout, stderr) => {
+        if (error) {
+          logger.error(
+            `Failed to list bookmarks: ${(error as Error).toString()}`,
+          );
+          return reject(error as Error);
+        }
+        if (stderr) {
+          logger.warn(`Bookmark list warnings: ${stderr}`);
+        }
+
+        const rows: BookmarkRemoteRow[] = [];
+        for (const line of stdout.trim().split("\n")) {
+          if (line.trim() === "") continue;
+          try {
+            rows.push(v.parse(BookmarkRemoteRowSchema, JSON.parse(line)));
+          } catch (parseError) {
+            logger.error(`Failed to parse bookmark row: ${line}`, parseError);
+            return reject(
+              parseError instanceof Error
+                ? parseError
+                : new Error(String(parseError)),
+            );
+          }
+        }
+        resolve(rows);
+      },
+    );
+  });
+}
+
+/**
+ * Whether `ancestorCommitId` is an ancestor of (or equal to) `commitId`.
+ */
+function isAncestor(
+  config: JjConfig,
+  ancestorCommitId: string,
+  commitId: string,
+): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      config.binaryPath,
+      [
+        "log",
+        "--no-graph",
+        "--revisions",
+        `${ancestorCommitId} & ::${commitId}`,
+        "--template",
+        "commit_id",
+        "--limit",
+        "1",
+      ],
+      (error, stdout, stderr) => {
+        if (error) {
+          logger.error(
+            `Failed to check ancestry of ${ancestorCommitId}..${commitId}: ${(error as Error).toString()}`,
+          );
+          return reject(error as Error);
+        }
+        if (stderr) {
+          logger.warn(`Ancestry check warnings: ${stderr}`);
+        }
+        resolve(stdout.trim() !== "");
+      },
+    );
+  });
+}
+
+/**
+ * Find bookmarks tracked on `remote` whose remote position has diverged
+ * from the local bookmark of the same name - i.e. the remote commit is not
+ * an ancestor of the local commit, or there is no local bookmark at all.
+ *
+ * This is the exact signature left behind by: (a) renaming/consolidating a
+ * local bookmark without deleting its old remote branch, or (b) something
+ * other than jj-stack (a manual force-push, GitHub's stack "unstack"
+ * action, etc.) rewriting the remote branch since JJ last learned about it.
+ * Because every remote bookmark's ancestry is immutable to JJ by default
+ * (see `immutable_heads()`), bookmarks like this accumulate as permanent
+ * "fossils" that can corrupt later rebases if they happen to sit in the
+ * middle of a still-active local stack's history.
+ */
+async function findStaleRemoteBookmarks(
+  config: JjConfig,
+  remote: string,
+): Promise<StaleRemoteBookmark[]> {
+  const [rows, userEmail] = await Promise.all([
+    listBookmarkRemoteRows(config),
+    getUserEmail(config),
+  ]);
+
+  const byName = new Map<string, BookmarkRemoteRow[]>();
+  for (const row of rows) {
+    const existing = byName.get(row.name);
+    if (existing) {
+      existing.push(row);
+    } else {
+      byName.set(row.name, [row]);
+    }
+  }
+
+  const stale: StaleRemoteBookmark[] = [];
+
+  for (const [name, bookmarkRows] of byName) {
+    const remoteRow = bookmarkRows.find(
+      (row) => row.remote === remote && row.present,
+    );
+    if (!remoteRow) continue;
+
+    const localRow = bookmarkRows.find((row) => row.remote === "" && row.present);
+
+    // Never suggest cleaning up someone else's (or the shared upstream
+    // project's) branches - only ones authored by the current JJ user,
+    // checking whichever row (local if present, else remote) reflects who
+    // actually created/moved this bookmark.
+    const relevantAuthorEmail = (localRow ?? remoteRow).authorEmail;
+    if (relevantAuthorEmail !== userEmail) continue;
+
+    if (!localRow) {
+      stale.push({
+        name,
+        remote,
+        remoteCommitId: remoteRow.commitId,
+        remoteDescription: remoteRow.description,
+        hasLocalBookmark: false,
+      });
+      continue;
+    }
+
+    if (localRow.commitId === remoteRow.commitId) {
+      continue; // in sync
+    }
+
+    const remoteIsAncestorOfLocal = await isAncestor(
+      config,
+      remoteRow.commitId,
+      localRow.commitId,
+    );
+    if (remoteIsAncestorOfLocal) {
+      continue; // local is just ahead - a normal "needs push" state, not stale
+    }
+
+    stale.push({
+      name,
+      remote,
+      remoteCommitId: remoteRow.commitId,
+      remoteDescription: remoteRow.description,
+      localCommitId: localRow.commitId,
+      localDescription: localRow.description,
+      hasLocalBookmark: true,
+    });
+  }
+
+  return stale;
+}
+
+/**
+ * Delete a bookmark's branch on the remote using JJ's own bookmark-deletion
+ * flow (never raw `git push --delete`), so JJ's local remote-tracking state
+ * stays consistent with what's actually on the remote afterward. If a local
+ * bookmark of the same name exists, it is deleted too, since a remote-only
+ * "fossil" bookmark by definition has no local counterpart worth keeping in
+ * sync with a now-unrelated remote branch.
+ */
+function deleteRemoteBookmark(
+  config: JjConfig,
+  bookmarkName: string,
+  remote: string,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      config.binaryPath,
+      ["bookmark", "delete", bookmarkName],
+      (deleteError, _deleteStdout, deleteStderr) => {
+        // AIDEV-NOTE: it's fine if there was no local bookmark to delete;
+        // we only need the remote-tracking side to be marked for deletion.
+        if (deleteError && !/does not exist/i.test(deleteStderr)) {
+          logger.warn(
+            `jj bookmark delete ${bookmarkName} warning: ${deleteStderr}`,
+          );
+        }
+
+        execFile(
+          config.binaryPath,
+          // AIDEV-NOTE: jj's `--deleted` flag pushes *every* locally-deleted
+          // bookmark and can't be combined with `--bookmark` at all. Since
+          // we just deleted only this one bookmark locally, a plain
+          // `--bookmark <name>` push already propagates its deletion
+          // without touching any other bookmark the user might have
+          // pending deletion for.
+          ["git", "push", "--remote", remote, "--bookmark", bookmarkName],
+          (pushError, _pushStdout, pushStderr) => {
+            if (pushError) {
+              logger.error(
+                `Failed to delete remote bookmark ${bookmarkName} on ${remote}: ${(pushError as Error).toString()}`,
+              );
+              return reject(
+                new Error(
+                  `Command failed: jj git push --remote ${remote} --bookmark ${bookmarkName}\n${pushStderr}`,
+                ),
+              );
+            }
+            if (pushStderr) {
+              logger.warn(`Delete remote bookmark warnings: ${pushStderr}`);
+            }
+            logger.debug(
+              `Successfully deleted remote bookmark ${bookmarkName} on ${remote}`,
+            );
+            resolve();
+          },
+        );
       },
     );
   });

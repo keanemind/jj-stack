@@ -61,6 +61,7 @@ function createExecutionCallbacks() {
             }),
           onPRBaseUpdateStarted: (function (bookmark, currentBase, expectedBase) {
               console.log("Updating PR base for " + bookmark.name + " from " + currentBase + " to " + expectedBase + "...");
+              console.log("   ℹ️  If this PR is part of GitHub's native stack UI, GitHub may refuse this base change until you click \"Unstack\" on the PR and re-run this command.");
             }),
           onPRBaseUpdateCompleted: (function (bookmark, pr) {
               console.log("✅ Updated PR base for " + bookmark.name + ": " + pr.html_url);

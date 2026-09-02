@@ -60,6 +60,18 @@ type gitRemote = {
   url: string,
 }
 
+// AIDEV-NOTE: A bookmark whose remote position has diverged from local (or
+// has no local counterpart at all) - see StaleRemoteBookmark in jjTypes.ts
+type staleRemoteBookmark = {
+  name: string,
+  remote: string,
+  remoteCommitId: string,
+  remoteDescription: string,
+  localCommitId: option<string>,
+  localDescription: option<string>,
+  hasLocalBookmark: bool,
+}
+
 // AIDEV-NOTE: JJ function interface for dependency injection
 type jjFunctions = {
   gitFetch: unit => promise<unit>,
@@ -68,4 +80,6 @@ type jjFunctions = {
   getGitRemoteList: unit => promise<array<gitRemote>>,
   getDefaultBranch: unit => promise<string>,
   pushBookmark: (string, string) => promise<unit>,
+  findStaleRemoteBookmarks: string => promise<array<staleRemoteBookmark>>,
+  deleteRemoteBookmark: (string, string) => promise<unit>,
 }

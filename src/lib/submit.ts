@@ -9,6 +9,7 @@ import type {
 import type { JjFunctions } from "./jjUtils.js";
 import { isGitHubRemote } from "./jjUtils.js";
 import * as v from "valibot";
+import { logger } from "./logger.js";
 
 export type PullRequest = PullRequestItem | PullRequestListItem;
 type PullRequestItem = Awaited<
@@ -292,6 +293,21 @@ export async function createPR(
 }
 
 /**
+ * Heuristic check for whether an error from the GitHub API base-branch
+ * update looks like it's caused by GitHub's native PR-stack feature
+ * refusing to let the base change while the PR is grouped into a stack.
+ * GitHub doesn't expose a documented error code for this, so we match on
+ * likely wording rather than a status code alone.
+ */
+function looksLikeGitHubStackBlock(error: unknown): boolean {
+  const message =
+    error && typeof error === "object" && "message" in error
+      ? String((error as { message: unknown }).message)
+      : String(error);
+  return /stack/i.test(message) || /linked branch/i.test(message);
+}
+
+/**
  * Update the base branch of an existing PR
  */
 export async function updatePRBase(
@@ -301,14 +317,25 @@ export async function updatePRBase(
   prNumber: number,
   newBaseBranch: string,
 ): Promise<PullRequestItem> {
-  const result = await octokit.rest.pulls.update({
-    owner,
-    repo,
-    pull_number: prNumber,
-    base: newBaseBranch,
-  });
+  try {
+    const result = await octokit.rest.pulls.update({
+      owner,
+      repo,
+      pull_number: prNumber,
+      base: newBaseBranch,
+    });
 
-  return result.data;
+    return result.data;
+  } catch (error) {
+    if (looksLikeGitHubStackBlock(error)) {
+      throw new Error(
+        `GitHub rejected the base-branch change for PR #${prNumber}, which usually means it's ` +
+          `grouped into GitHub's native PR stack UI. Open the PR on GitHub and use "Unstack" ` +
+          `there, then re-run jj-stack submit. (Underlying error: ${String(error instanceof Error ? error.message : error)})`,
+      );
+    }
+    throw error;
+  }
 }
 
 const commentDataPrefix = "<!--- JJ-STACK_INFO: ";
@@ -584,6 +611,22 @@ export async function executeSubmissionPlan(
   };
 
   try {
+    // Re-fetch immediately before mutating anything. The plan may have been
+    // built a while ago (e.g. the user was picked bookmarks interactively,
+    // or reviewed a plan before confirming), and remote state can change in
+    // the meantime - including via non-jj-stack actions like manually
+    // editing a PR base or unstacking it in GitHub's UI. Pushing against a
+    // stale view of the remote is exactly what leaves JJ's local
+    // remote-tracking bookmarks (and therefore immutable_heads()) out of
+    // sync with reality.
+    try {
+      await jj.gitFetch();
+    } catch (error) {
+      logger.warn(
+        `Failed to fetch from remote before executing submission plan; proceeding with possibly-stale remote state: ${String(error)}`,
+      );
+    }
+
     // Push all bookmarks that need pushing
     for (const bookmark of plan.bookmarksNeedingPush) {
       try {
