@@ -7,6 +7,7 @@ import * as Js_dict from "rescript/lib/es6/js_dict.js";
 import * as Nodeutil from "node:util";
 import * as Belt_Array from "rescript/lib/es6/belt_Array.js";
 import * as AuthCommand from "./AuthCommand.res.mjs";
+import * as PruneCommand from "./PruneCommand.res.mjs";
 import * as SubmitCommand from "./SubmitCommand.res.mjs";
 import * as AnalyzeCommand from "./AnalyzeCommand.res.mjs";
 import * as JjUtilsJs from "../lib/jjUtils.js";
@@ -22,7 +23,23 @@ function isGitHubRemote(prim) {
   return JjUtilsJs.isGitHubRemote(prim);
 }
 
-var help = "🔧 jj-stack - Jujutsu Git workflow automation\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\nUSAGE:\n  jj-stack [COMMAND] [OPTIONS]\n\nCOMMANDS:\n  submit <bookmark>     Submit a bookmark and all downstack bookmarks as PRs\n    --dry-run           Show what would be done without making changes\n    --remote <name>     Use the specified Git remote (must be a GitHub remote)\n\n  auth test             Test GitHub authentication\n  auth help             Show authentication help\n\n  help, --help, -h      Show this help message\n\nDEFAULT BEHAVIOR:\n  Running jj-stack without arguments analyzes and displays the current\n  graph of stacked bookmarks.\n\nEXAMPLES:\n  jj-stack                        # Show change graph\n  jj-stack submit feature-branch  # Submit feature-branch and downstack as PRs\n  jj-stack submit feature-branch --dry-run  # Preview what would be done\n  jj-stack submit feature-branch --remote upstream  # Use a specific remote\n  jj-stack auth test              # Test GitHub authentication\n\nFor more information, visit: https://github.com/keanemind/jj-stack\n";
+function collectRepeatedOption(rawArgv, flag) {
+  var values = [];
+  rawArgv.forEach(function (arg, i) {
+        if (arg !== flag) {
+          return ;
+        }
+        var value = rawArgv[i + 1 | 0];
+        if (value !== undefined) {
+          values.push(value);
+          return ;
+        }
+        
+      });
+  return values;
+}
+
+var help = "🔧 jj-stack - Jujutsu Git workflow automation\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\nUSAGE:\n  jj-stack [COMMAND] [OPTIONS]\n\nCOMMANDS:\n  submit <bookmark>     Submit a bookmark and all downstack bookmarks as PRs\n    --dry-run           Show what would be done without making changes\n    --remote <name>     Use the specified Git remote (must be a GitHub remote)\n\n  prune                 Find remote bookmarks that have diverged from (or have\n                         no) local counterpart, so they can be cleaned up\n                         before they poison a future rebase\n    --delete <name>      Delete the named bookmark's remote branch (repeatable)\n    --delete-all         Delete every bookmark found, after confirming\n    --yes                Skip the confirmation prompt for --delete-all\n    --remote <name>      Use the specified Git remote\n\n  auth test             Test GitHub authentication\n  auth help              Show authentication help\n\n  help, --help, -h      Show this help message\n\nDEFAULT BEHAVIOR:\n  Running jj-stack without arguments analyzes and displays the current\n  graph of stacked bookmarks.\n\nEXAMPLES:\n  jj-stack                        # Show change graph\n  jj-stack submit feature-branch  # Submit feature-branch and downstack as PRs\n  jj-stack submit feature-branch --dry-run  # Preview what would be done\n  jj-stack submit feature-branch --remote upstream  # Use a specific remote\n  jj-stack prune                   # List stale/diverged remote bookmarks\n  jj-stack prune --delete old-name # Delete a specific stale remote bookmark\n  jj-stack prune --delete-all      # Delete everything found, after confirming\n  jj-stack prune --delete-all --yes # Same, without the confirmation prompt\n  jj-stack auth test              # Test GitHub authentication\n\nFor more information, visit: https://github.com/keanemind/jj-stack\n";
 
 async function resolveRemoteName(remotes, userSpecified) {
   if (userSpecified !== undefined) {
@@ -97,6 +114,18 @@ async function main() {
               type: "boolean",
               short: "h",
               default: false
+            },
+            delete: {
+              type: "string",
+              multiple: true
+            },
+            "delete-all": {
+              type: "boolean",
+              default: false
+            },
+            yes: {
+              type: "boolean",
+              default: false
             }
           },
           allowPositionals: true
@@ -116,6 +145,20 @@ async function main() {
     var isHelp = help$1 !== undefined ? (
         typeof help$1 === "string" ? Js_exn.raiseError("--help was used as a string") : help$1
       ) : false;
+    var readBooleanFlag = function (flagName) {
+      var match = Js_dict.get(parsed.values, flagName);
+      if (match !== undefined) {
+        if (typeof match === "string") {
+          return Js_exn.raiseError("--" + flagName + " was used as a string");
+        } else {
+          return match;
+        }
+      } else {
+        return false;
+      }
+    };
+    var isDeleteAll = readBooleanFlag("delete-all");
+    var skipConfirmation = readBooleanFlag("yes");
     var remotes = await jjFunctions.getGitRemoteList();
     var remoteName = await resolveRemoteName(remotes, remoteOpt);
     if (command === undefined) {
@@ -136,6 +179,13 @@ async function main() {
       case "help" :
           console.log(help);
           return ;
+      case "prune" :
+          if (isHelp) {
+            console.error("Usage: jj-stack prune [--delete <name> ...] [--delete-all [--yes]] [--remote <name>]");
+            return ;
+          }
+          var namesToDelete = collectRepeatedOption(process.argv, "--delete");
+          return await PruneCommand.pruneCommand(jjFunctions, remoteName, namesToDelete, isDeleteAll, skipConfirmation);
       case "submit" :
           if (isHelp) {
             console.error("Usage: jj-stack submit <bookmark-name> [--dry-run] [--remote <name>]");
@@ -178,6 +228,7 @@ async function main() {
 export {
   createJjFunctions ,
   isGitHubRemote ,
+  collectRepeatedOption ,
   help ,
   resolveRemoteName ,
   main ,

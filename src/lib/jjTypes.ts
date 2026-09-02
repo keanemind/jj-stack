@@ -50,3 +50,21 @@ export interface ChangeGraph {
 export interface JjConfig {
   binaryPath: string;
 }
+
+/**
+ * A bookmark whose tracked remote position has diverged from its local
+ * position - i.e. the remote commit is not an ancestor of the local commit
+ * (or there is no local bookmark of this name at all). This is the signature
+ * left behind when a bookmark is renamed/consolidated locally without its
+ * old remote branch ever being deleted, or when something outside jj (e.g.
+ * GitHub's stack UI) rewrites the remote branch's history.
+ */
+export interface StaleRemoteBookmark {
+  name: string;
+  remote: string;
+  remoteCommitId: string;
+  remoteDescription: string;
+  localCommitId?: string;
+  localDescription?: string;
+  hasLocalBookmark: boolean;
+}

@@ -14,6 +14,22 @@ external createJjFunctions: JJTypes.jjConfig => JJTypes.jjFunctions = "createJjF
 @module("../lib/jjUtils.js")
 external isGitHubRemote: string => bool = "isGitHubRemote"
 
+// AIDEV-NOTE: Pull out every value passed for a repeatable `--flag value` option
+// directly from raw argv, since the shared parseArgs binding below isn't set
+// up for node:util's `multiple: true` (which changes the value's shape).
+let collectRepeatedOption = (rawArgv: array<string>, flag: string): array<string> => {
+  let values = []
+  rawArgv->Array.forEachWithIndex((arg, i) => {
+    if arg == flag {
+      switch rawArgv->Array.get(i + 1) {
+      | Some(value) => values->Array.push(value)->ignore
+      | None => ()
+      }
+    }
+  })
+  values
+}
+
 @unboxed type argumentValue = String(string) | Boolean(bool)
 
 type parseArgsResult = {"values": Js.Dict.t<argumentValue>, "positionals": array<string>}
@@ -32,8 +48,16 @@ COMMANDS:
     --dry-run           Show what would be done without making changes
     --remote <name>     Use the specified Git remote (must be a GitHub remote)
 
+  prune                 Find remote bookmarks that have diverged from (or have
+                         no) local counterpart, so they can be cleaned up
+                         before they poison a future rebase
+    --delete <name>      Delete the named bookmark's remote branch (repeatable)
+    --delete-all         Delete every bookmark found, after confirming
+    --yes                Skip the confirmation prompt for --delete-all
+    --remote <name>      Use the specified Git remote
+
   auth test             Test GitHub authentication
-  auth help             Show authentication help
+  auth help              Show authentication help
 
   help, --help, -h      Show this help message
 
@@ -46,6 +70,10 @@ EXAMPLES:
   jj-stack submit feature-branch  # Submit feature-branch and downstack as PRs
   jj-stack submit feature-branch --dry-run  # Preview what would be done
   jj-stack submit feature-branch --remote upstream  # Use a specific remote
+  jj-stack prune                   # List stale/diverged remote bookmarks
+  jj-stack prune --delete old-name # Delete a specific stale remote bookmark
+  jj-stack prune --delete-all      # Delete everything found, after confirming
+  jj-stack prune --delete-all --yes # Same, without the confirmation prompt
   jj-stack auth test              # Test GitHub authentication
 
 For more information, visit: https://github.com/keanemind/jj-stack
@@ -131,6 +159,13 @@ let main = async () => {
         "remote": {"type": "string"},
         "dry-run": {"type": "boolean", "default": false},
         "help": {"type": "boolean", "short": "h", "default": false},
+        // AIDEV-NOTE: declared so parseArgs's strict mode doesn't reject it;
+        // the actual repeated values are pulled from raw argv via
+        // collectRepeatedOption, since this binding doesn't model
+        // node:util's `multiple: true` value shape.
+        "delete": {"type": "string", "multiple": true},
+        "delete-all": {"type": "boolean", "default": false},
+        "yes": {"type": "boolean", "default": false},
       },
       "allowPositionals": true,
     })
@@ -163,6 +198,14 @@ let main = async () => {
       }
     | None => false
     }
+    let readBooleanFlag = (flagName: string): bool =>
+      switch Js.Dict.get(parsed["values"], flagName) {
+      | Some(Boolean(b)) => b
+      | Some(String(_)) => Exn.raiseError(`--${flagName} was used as a string`)
+      | None => false
+      }
+    let isDeleteAll = readBooleanFlag("delete-all")
+    let skipConfirmation = readBooleanFlag("yes")
 
     // AIDEV-NOTE: Always resolve remote name before command dispatch
     let remotes = await jjFunctions.getGitRemoteList()
@@ -202,6 +245,21 @@ let main = async () => {
               exit(1)
             }
           }
+        }
+      | "prune" =>
+        if isHelp {
+          Console.error(
+            "Usage: jj-stack prune [--delete <name> ...] [--delete-all [--yes]] [--remote <name>]",
+          )
+        } else {
+          let namesToDelete = collectRepeatedOption(argv, "--delete")
+          await PruneCommand.pruneCommand(
+            jjFunctions,
+            ~remote=remoteName,
+            ~namesToDelete,
+            ~deleteAll=isDeleteAll,
+            ~skipConfirmation,
+          )
         }
       | "help" => Console.log(help)
       | _ => {

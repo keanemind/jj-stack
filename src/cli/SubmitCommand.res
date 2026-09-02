@@ -166,6 +166,10 @@ let createExecutionCallbacks = (): 'executionCallbacks => {
         Console.log(
           `Updating PR base for ${bookmark.name} from ${currentBase} to ${expectedBase}...`,
         )
+        Console.log(
+          `   ℹ️  If this PR is part of GitHub's native stack UI, GitHub may refuse this base ` ++
+          `change until you click "Unstack" on the PR and re-run this command.`,
+        )
       },
     ),
     "onPRBaseUpdateCompleted": Some(
